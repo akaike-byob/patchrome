@@ -114,6 +114,17 @@ export class NetworkLog {
       entry.statusText = response.statusText();
       entry.responseHeaders = response.headers();
       this.#responses.set(entry.id, response);
+      // The request event carries the headers the page set. Chrome adds the rest, such as accept and cookie,
+      // as it sends the request, and reports them only once the response is in.
+      void response
+        .request()
+        .allHeaders()
+        .then(
+          (sentHeaders) => {
+            entry.requestHeaders = sentHeaders;
+          },
+          () => {},
+        );
     });
     page.on("requestfinished", (request) => {
       const entry = pending.get(request);
