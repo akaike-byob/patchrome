@@ -43,7 +43,7 @@
     "format:check": "oxfmt --check"
   },
   "dependencies": {
-    "patchright": "^1.63.0",
+    "patchright": "1.64.3",
     "zod": "^4.6.4"
   },
   "devDependencies": {

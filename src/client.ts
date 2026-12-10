@@ -53,6 +53,8 @@ interface PendingRequest {
 // request; `pipe` and the library send many over the same socket, so they pay for Node and the daemon
 // handshake once. When the daemon goes away, pending requests fail and the next request reconnects,
 // starting a daemon if it may.
+export const noDaemonRunningPrefix = "no daemon running for profile";
+
 export class DaemonConnection {
   readonly #profile: string;
   readonly #env: NodeJS.ProcessEnv;
@@ -190,8 +192,7 @@ export class DaemonConnection {
       const paths = profilePaths(this.#profile, this.#env);
       const existing = await tryConnect(paths.socketPath);
       if (existing) return this.#attach(existing);
-      if (!shouldStartDaemon)
-        throw new CommandError("daemon_unreachable", `no daemon running for profile ${this.#profile}`);
+      if (!shouldStartDaemon) throw new CommandError("daemon_unreachable", `${noDaemonRunningPrefix} ${this.#profile}`);
       return this.#attach(await startDaemonAndConnect(this.#profile, paths, this.#env));
     })();
     this.#socket = connecting;

@@ -43,4 +43,5 @@ export const cliOptions = {
   "password-env": { type: "string" },
   format: { type: "string" },
   bail: { type: "boolean", default: false },
+  file: { type: "string" },
 } as const;

@@ -37,5 +37,21 @@ globalThis.patchromeDescribeTabGroups = async ({ targetIds }) => {
   );
 };
 
+// Chrome saves every tab group. A group whose tabs close, or that is open when Chrome quits, stays in the
+// bookmarks bar as a saved group for good. Only ungrouping deletes it, so tabs leave their group before they close.
+globalThis.patchromeUngroupTabs = async ({ targetIds }) => {
+  const groupedTabIds = (await tabsOfTargets(targetIds))
+    .filter((tab) => tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
+    .map((tab) => tab.id);
+  if (groupedTabIds.length > 0) await chrome.tabs.ungroup(groupedTabIds);
+};
+
+globalThis.patchromeUngroupEveryTab = async () => {
+  const groupedTabIds = (await chrome.tabs.query({}))
+    .filter((tab) => tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
+    .map((tab) => tab.id);
+  if (groupedTabIds.length > 0) await chrome.tabs.ungroup(groupedTabIds);
+};
+
 // Tab events wake the worker if Chrome ever suspends it.
 chrome.tabs.onCreated.addListener(() => {});

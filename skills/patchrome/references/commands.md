@@ -42,6 +42,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 |---|---|
 | `open [url] [--wait load\|domcontentloaded\|networkidle] [--isolated]` | new background tab, becomes current; `--isolated` on your first tab gives your session its own cookies |
 | `goto <url> [--wait ...]` | navigate the current tab |
+| `reload [--wait ...]` | reload the current tab |
 | `tabs [--all]` | your tabs, `*` marks current; `--all` lists every session's, read-only |
 | `switch <tab>`, `close [tab]` | tab ids look like `t3`; only your own tabs |
 
@@ -51,8 +52,9 @@ first, `--frame <iframe-css>` looks inside that iframe.
 |---|---|
 | `snapshot [--inline \| --out <file>]` | accessibility tree with refs, iframes included; `--inline` only for small pages |
 | `text [<element>] [--inline \| --out <file>]` | visible text of the page or one element |
-| `screenshot [--full] [<element>] [--out <file>]` | PNG to a file |
+| `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file |
 | `eval <js> [--main-world] [--inline \| --out <file>]` | JS expression, prints JSON; `--json` puts it under `value` |
+| `eval --file <script.js>`, `eval -` | the script from a file or stdin, so shell quoting cannot break it |
 | `extract <schema> [<element>] [--inline \| --out <file>]` | CSS selectors to JSON rows: `{"rows": "li.item", "fields": {"name": "h2", "url": {"selector": "a", "attr": "href"}}}` |
 
 `eval` runs in an isolated world: the DOM works, page globals (`window.myApp`) read as undefined.
@@ -62,7 +64,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 
 | Command | Does |
 |---|---|
-| `click <ref> \| <element>` | click |
+| `click <ref> \| <element>` | click; gives up after 10 s and says if the target is missing, hidden, disabled or covered |
 | `click --at <x>,<y>` | trusted click at viewport pixels read off a screenshot |
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
@@ -75,6 +77,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 |---|---|
 | `wait <element> \| --url <glob> \| --title <text> [--gone]` | block until the page shows it, or with `--gone` stops showing it; a condition already true returns at once |
 | `wait --load load\|domcontentloaded\|networkidle` | block until the tab reaches a load state |
+| `wait <ms>` | a fixed pause, for an animation no condition describes |
 | `watch [--events navigation,load,response,console,error] [--url <glob>] [--count <n>]` | stream your tabs' events, one line each; `console` and `error` need a debug profile |
 
 ## Network
@@ -138,6 +141,8 @@ Rules apply to every session in the profile; change them only when the user asks
 | `session label <text>` | what you are doing, shown on your Chrome tab group |
 | `sessions [pattern]`, `session close <session\|pattern>` | list sessions; close others by name or glob (`'work-*'`), only when the user asks |
 | `profile create <name> --mode stealth\|debug` | a profile's mode is fixed once made |
+| `profile list` | every profile and its mode |
+| `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
 | `daemon status\|stop\|logs` | `stop` closes Chrome for every session; `status` shows the proxy rule count |
 | `completions zsh` | zsh completion script, for people |
 

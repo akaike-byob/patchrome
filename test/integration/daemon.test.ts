@@ -102,11 +102,11 @@ describe("daemon lifecycle", () => {
     await stopDaemon(home);
   });
 
-  it("reports daemon_unreachable for status when nothing runs, without starting one", async () => {
+  it("answers status with not running when nothing runs, without starting one", async () => {
     const emptyHome = makeHome("empty");
     const status = await runCli(emptyHome, "s", ["daemon", "status"]);
-    expect(status.exitCode).toBe(1);
-    expect(status.json.error?.code).toBe("daemon_unreachable");
+    expect(status.exitCode).toBe(0);
+    expect(status.json.data).toEqual({ isRunning: false, profile: "stealth" });
     expect(existsSync(join(emptyHome, "stealth", "daemon.sock"))).toBe(false);
   });
 

@@ -21,6 +21,7 @@ import {
   approvalBundlesDirFrom,
   auditLogPathFrom,
   idleMsFrom,
+  sessionIdleMsFrom,
   isTestHeadlessFrom,
   profilePaths,
   sessionFolderName,
@@ -38,6 +39,7 @@ import {
 import { RouteTable } from "./routes.ts";
 import { loadSavedSessions, pruneSessionFolders, saveSessions } from "./session-store.ts";
 import { SessionRegistry, type SavedSession } from "./sessions.ts";
+import { dropSavedTabGroups, endLeftoverChrome } from "./leftover-chrome.ts";
 import { tabGroupColorFor, tabGroupTitleFor } from "./tab-groups.ts";
 import { parseJsonInput } from "./validate.ts";
 
@@ -82,6 +84,7 @@ export async function runDaemon(
 ): Promise<void> {
   const paths = profilePaths(profile, env);
   const idleMs = idleMsFrom(env);
+  const sessionIdleMs = sessionIdleMsFrom(env);
   const log = (message: string) => process.stdout.write(`${new Date().toISOString()} ${message}\n`);
 
   await mkdir(paths.chromeProfileDir, { recursive: true });
@@ -111,8 +114,9 @@ export async function runDaemon(
 
   const isHeadless = isTestHeadlessFrom(env);
   const hostPlatform = detectHostPlatform();
+  const chromeHost = chromeHostFor(hostPlatform);
   const engine: BrowserEngine = new PatchrightEngine({
-    chromeHost: chromeHostFor(hostPlatform),
+    chromeHost,
     isHeadless,
     // macOS Chrome keeps running with no window open; Windows and Linux Chrome quit with their last one.
     chromeQuitsWithLastWindow: !isHeadless && hostPlatform !== "macos",
@@ -192,6 +196,13 @@ export async function runDaemon(
   const buildId = currentBuildId();
   const version = buildId.split("+")[0] ?? buildId;
   const sessionQueues = new Map<string, Promise<unknown>>();
+  // Agents often finish without closing their tabs, and every open tab costs memory and CPU. A session with
+  // no command for sessionIdleMs is parked: its tabs close and their URLs wait in awaitingRestore.
+  const lastCommandAtMs = new Map<string, number>();
+  const parkedSessions = new Set<string>();
+  // Sessions with a `watch` or `console --follow` open, which run outside the session queue.
+  const streamingSessions = new Map<string, number>();
+  let parkTimer: NodeJS.Timeout | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
   // The idle clock runs only while no request is in flight, so a slow Chrome launch or a long wait is never cut off.
   let inFlightRequests = 0;
@@ -210,6 +221,7 @@ export async function runDaemon(
     log(`shutting down: ${reason}`);
     clearTimeout(idleTimer);
     clearTimeout(healthTimer);
+    clearInterval(parkTimer);
     await stopListening();
     // Closing Chrome closes every page, which would save empty sessions over the ones to restore.
     await saveSessionsNow();
@@ -263,6 +275,46 @@ export async function runDaemon(
     await shutdown(reason);
   };
 
+  // Runs in the session's queue, so a command that arrives meanwhile waits and then reopens the tabs.
+  const parkIfIdle = (session: string): Promise<void> => {
+    const parked = (sessionQueues.get(session) ?? Promise.resolve())
+      .then(async () => {
+        const idleForMs = Date.now() - (lastCommandAtMs.get(session) ?? ctx.startedAtMs);
+        const tabs = registry.openTabsOf(session);
+        // An isolated session keeps its logins in memory only, so closing its tabs would sign it out.
+        const isParkable =
+          idleForMs >= sessionIdleMs &&
+          tabs.length > 0 &&
+          registry.browserContextOf(session) === undefined &&
+          ctx.trace.owner !== session &&
+          !awaitingRestore.has(session);
+        if (!isParkable) return;
+        const saved = registry.savedSessions().find((candidate) => candidate.name === session);
+        if (saved === undefined) return;
+        awaitingRestore.set(session, saved);
+        parkedSessions.add(session);
+        await Promise.all(tabs.map((tab) => engine.closePage(tab.page).catch(() => {})));
+        await saveSessionsNow();
+        log(`${session} parked after ${idleForMs} ms idle: closed ${saved.tabs.map((tab) => tab.id).join(" ")}`);
+      })
+      .catch((err: unknown) => {
+        log(`${session} parking failed: ${String(err)}`);
+      });
+    sessionQueues.set(session, parked);
+    void parked.then(() => {
+      if (sessionQueues.get(session) === parked) sessionQueues.delete(session);
+    });
+    return parked;
+  };
+  const parkIdleSessions = () => {
+    if (isShuttingDown) return;
+    for (const session of registry.sessionNames()) {
+      // A queued command means the session is in use right now.
+      const isIdle = Date.now() - (lastCommandAtMs.get(session) ?? ctx.startedAtMs) >= sessionIdleMs;
+      if (isIdle && !sessionQueues.has(session) && !streamingSessions.has(session)) void parkIfIdle(session);
+    }
+  };
+
   const resetIdleTimer = () => {
     clearTimeout(idleTimer);
     // A request can arrive while startup is still awaiting after listen, before startup arms the timer.
@@ -304,12 +356,28 @@ export async function runDaemon(
 
   // Listening before Chrome is up lets concurrent starters connect at once; requests wait on launch.
   const launched = launchBrowser();
-  engine.onClosed(() => void shutdown("browser closed"));
+  // After a failed launch the daemon closes Chrome itself, and stays up for the grace period to say why.
+  engine.onClosed(() => {
+    if (!hasLaunchFailed) void shutdown("browser closed");
+  });
   launched.then(scheduleHealthCheck, () => {});
+  launched.then(
+    () => {
+      parkTimer = setInterval(parkIdleSessions, Math.min(sessionIdleMs, 60_000));
+    },
+    () => {},
+  );
   launched.catch((err: unknown) => {
     const error = toCommandError(err);
     log(`browser launch failed: ${error.code} ${error.message}${error.hint === undefined ? "" : ` (${error.hint})`}`);
     hasLaunchFailed = true;
+    // Chrome may be up even though a later launch step failed. It closes now, so the daemon a retry starts
+    // finds the profile free.
+    void settleWithin(
+      engine.close(),
+      engineCloseTimeoutMs,
+      () => new Error(`Chrome did not close within ${engineCloseTimeoutMs} ms`),
+    ).catch((closeErr: unknown) => log(`engine close failed: ${String(closeErr)}`));
     // A failure the daemon sees before Chrome even starts beats the starter to the socket, and closing
     // now would answer it with a broken pipe instead of the reason.
     // A retry with a fixed environment must reach a new daemon, so the listener closes once the grace ends,
@@ -354,6 +422,17 @@ export async function runDaemon(
     }
     // A broken proxy file stops the launch before Chrome opens, so no page ever loads without its rules.
     await proxy.load();
+    switch (chromeHost) {
+      case "local": {
+        const endedPid = await endLeftoverChrome(paths.chromeProfileDir);
+        if (endedPid !== undefined) log(`ended leftover Chrome ${endedPid} that still held the profile`);
+        await dropSavedTabGroups(paths.chromeProfileDir);
+        break;
+      }
+      // The Windows Chrome runs outside this kernel, where a Linux signal cannot reach it.
+      case "windows":
+        break;
+    }
     try {
       await engine.launch(paths.chromeProfileDir, mode);
     } catch (err) {
@@ -395,20 +474,26 @@ export async function runDaemon(
     return (request.command === "console" && request.args.follow === true) || request.command === "watch";
   }
 
-  async function restoreIfSaved(request: DaemonRequest) {
+  // Returns a note for the agent when the tabs come back from parking, since each page has reloaded.
+  async function restoreIfSaved(request: DaemonRequest): Promise<string | undefined> {
     const saved = awaitingRestore.get(request.session);
-    if (saved === undefined) return;
-    if (request.command === "daemon-status" || request.command === "daemon-stop") return;
+    if (saved === undefined) return undefined;
+    if (request.command === "daemon-status" || request.command === "daemon-stop") return undefined;
+    const wasParked = parkedSessions.delete(request.session);
     if (request.command === "session-close" && request.args.pattern === undefined) {
       awaitingRestore.delete(request.session);
       scheduleSessionsSave();
-      return;
+      return undefined;
     }
     const { restored, dropped } = await restoreSession(ctx, saved, request.timeoutMs);
     awaitingRestore.delete(request.session);
+    const reopenedNote = wasParked
+      ? `note: this session had no command for ${Math.round(sessionIdleMs / 60_000)} min, so its tabs were closed; reloaded ${restored.join(" ") || "none"}`
+      : undefined;
     log(
       `${request.session} restored tabs ${restored.join(" ") || "none"}${dropped.length > 0 ? `, dropped ${dropped.join(" ")}` : ""}`,
     );
+    return reopenedNote;
   }
 
   async function respond(socket: Socket, line: string, disconnected: AbortSignal) {
@@ -444,7 +529,11 @@ export async function runDaemon(
     };
 
     // status and stop skip the queue too, so a command stuck in a session can still be inspected and ended.
-    if (isStreaming(request) || request.command === "daemon-status" || request.command === "daemon-stop") {
+    const isDaemonCommand = request.command === "daemon-status" || request.command === "daemon-stop";
+    if (!isDaemonCommand) lastCommandAtMs.set(request.session, Date.now());
+    if (isStreaming(request) || isDaemonCommand) {
+      if (isStreaming(request))
+        streamingSessions.set(request.session, (streamingSessions.get(request.session) ?? 0) + 1);
       try {
         // Status answers during a slow launch too, so a client never takes a starting daemon for a stuck one.
         if (request.command !== "daemon-status") await launched;
@@ -452,6 +541,13 @@ export async function runDaemon(
         return send(socket, { id: request.id, ok: true, data: { lines, fields } });
       } catch (err) {
         return send(socket, { id: request.id, ok: false, error: toCommandError(err).toBody() });
+      } finally {
+        if (isStreaming(request)) {
+          const stillStreaming = (streamingSessions.get(request.session) ?? 1) - 1;
+          if (stillStreaming > 0) streamingSessions.set(request.session, stillStreaming);
+          else streamingSessions.delete(request.session);
+          lastCommandAtMs.set(request.session, Date.now());
+        }
       }
     }
 
@@ -463,10 +559,11 @@ export async function runDaemon(
         const deadlineMs = request.timeoutMs + commandGraceMs;
         const { lines, fields } = await settleWithin(
           (async () => {
-            await restoreIfSaved(request);
+            const reopenedNote = await restoreIfSaved(request);
             const ran = await runCommand(ctx, call);
             await recordHistory(request, ran);
-            return ran;
+            lastCommandAtMs.set(request.session, Date.now());
+            return reopenedNote === undefined ? ran : { ...ran, lines: [reopenedNote, ...ran.lines] };
           })(),
           deadlineMs,
           () => {

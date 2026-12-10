@@ -151,6 +151,15 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
 - **Shared profile.** Cookies and logins are shared: log in once, and every agent is logged in. A
   session started with `open --isolated` gets its own in-memory cookie jar instead, gone when the
   session closes or the daemon restarts.
+- **Idle tabs.** A session with no command for 15 minutes is parked: the daemon closes its tabs and
+  keeps their ids and URLs. The session's next command reopens them and prints a `note:` line. Set
+  `PATCHROME_SESSION_IDLE_MS` to change the wait. A session started with `open --isolated` is never
+  parked, since its logins live in memory. `open` prints a reminder once a session holds 6 tabs.
+- **Tab groups.** Each session's tabs sit in one Chrome tab group. Chrome saves every group and keeps
+  it in the bookmarks bar after its tabs close, so a tab leaves its group before it closes, and the
+  daemon deletes Chrome's saved groups at each start.
+- **Leftover Chrome.** A daemon that starts while a Chrome still holds the profile ends that Chrome
+  first. Its own daemon is gone or is still closing it.
 - **Restarts.** Chrome closes with the daemon. The daemon saves each session's tabs to
   `sessions.json`, and after a restart it reopens a session's tabs, same ids and URLs, on that
   session's next command. Form input, scroll position and snapshot refs do not survive. Session
@@ -185,6 +194,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 |---|---|
 | `open [url] [--wait load\|domcontentloaded\|networkidle] [--isolated]` | new background tab, becomes your current tab; `--isolated` on a session's first tab gives it its own cookies |
 | `goto <url> [--wait ...]` | navigate the current tab |
+| `reload [--wait ...]` | reload the current tab |
 | `tabs [--all]` | your tabs; `--all` lists every session's, read-only |
 | `switch <tab>`, `close [tab]` | among your own tabs |
 | `snapshot [--inline\|--out <file>]` | accessibility tree with `@refs`, iframes included, to a file |
@@ -194,11 +204,13 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
 | `text [<element>] [--inline\|--out <file>]` | visible text; over 2 KB goes to a file |
-| `screenshot [--full] [<element>] [--out <file>]` | PNG to a file |
+| `screenshot [--full] [<element>] [--out <file>\|<file>]` | PNG to a file |
 | `eval <js> [--main-world] [--inline\|--out <file>]` | run JS, print JSON |
+| `eval --file <script.js>`, `eval -` | run a script from a file or stdin |
 | `extract <schema> [<element>] [--inline\|--out <file>]` | CSS selectors to JSON rows; schema is a file or inline JSON |
 | `wait <element> \| --url <glob> \| --title <text> [--gone]` | block until the page shows the condition, or stops showing it with `--gone` |
 | `wait --load load\|domcontentloaded\|networkidle` | block until the current tab reaches a load state |
+| `wait <ms>` | a fixed pause |
 | `watch [--events navigation,load,response,console,error] [--url <glob>] [--count <n>]` | stream your tabs' events, one line each; `console` and `error` need a debug profile |
 | `network list [--url <glob>] [--type xhr,fetch] [--status 4xx]` | your session's requests, last 1000 |
 | `network get <id>\|--url <glob> [--body]` | headers, timing, and the response body; `--url` takes the newest match |
@@ -219,6 +231,8 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `cdp help [Domain\|Domain.method]` | debug profile: CDP reference read from the running Chrome's `/json/protocol` |
 | `devtools-url` | debug profile: the `127.0.0.1` endpoint for chrome-devtools-mcp |
 | `profile create <name> --mode stealth\|debug` | fix a profile's mode before first use |
+| `profile list` | every profile and its mode |
+| `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
 | `audit [--count <n>]` | recent login copies into and out of profiles, with who approved them, and proxy changes |
 | `session`, `session close` | your session, its label, tab group and tabs; close them all |
 | `session label <text>` | say what the session is doing; shown in its Chrome tab group title |
