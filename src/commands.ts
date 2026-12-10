@@ -116,6 +116,9 @@ export interface CommandCall {
   disconnected: AbortSignal;
 }
 
+// Each open tab keeps a renderer process alive. Past this many, `open` reminds the agent to reuse or close tabs.
+const crowdedSessionTabCount = 6;
+
 export async function runCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
   const { session, args, timeoutMs } = call;
   switch (call.command) {
@@ -134,7 +137,16 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
           throw err;
         }
       }
-      return describeTab(tab, `opened ${tab.id}`);
+      const opened = await describeTab(tab, `opened ${tab.id}`);
+      const openTabCount = ctx.registry.openTabsOf(session).length;
+      if (openTabCount < crowdedSessionTabCount) return opened;
+      return {
+        ...opened,
+        lines: [
+          ...opened.lines,
+          `note: this session has ${openTabCount} open tabs; reuse one with \`patchrome goto <url>\` or close the finished ones with \`patchrome close <tab>\``,
+        ],
+      };
     }
     case "tabs": {
       const tabs = args.all === true ? ctx.registry.allTabs() : ctx.registry.tabsOf(session);
@@ -162,6 +174,15 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       await navigate(tab.page, requiredString(args, "url"), waitStateArg(args), timeoutMs, ctx.proxy);
       return describeTab(tab, `navigated ${tab.id}`);
     }
+    case "reload": {
+      const tab = ctx.registry.currentTab(session);
+      try {
+        await tab.page.reload({ waitUntil: waitStateArg(args), timeout: timeoutMs });
+      } catch (err) {
+        throw translateError(err, "navigation_failed");
+      }
+      return describeTab(tab, `reloaded ${tab.id}`);
+    }
     case "snapshot": {
       const tab = ctx.registry.currentTab(session);
       // The page-level snapshot descends into iframes, cross-site ones included, and prefixes their refs.
@@ -182,7 +203,10 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       if (target.kind === "point") {
         await guardTab(tab, () => clickPoint(tab.page, target.x, target.y));
       } else {
-        await guardTab(tab, () => targetLocator(tab, target).click({ timeout: timeoutMs }));
+        const locator = targetLocator(tab, target);
+        await guardTab(tab, () =>
+          locator.click({ timeout: timeoutMs }).catch((err: unknown) => explainActionTimeout(err, locator, target)),
+        );
       }
       return { ...(await describeTab(tab, `clicked ${describeTarget(target)}`)), replay: refReplay(tab, target) };
     }
@@ -191,7 +215,11 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const target = parseTarget(args, { allowsPoint: false });
       if (target.kind === "point") throw new CommandError("bad_args", "fill needs a ref or a locator");
       const locator = targetLocator(tab, target);
-      await guardTab(tab, () => locator.fill(requiredString(args, "fillText"), { timeout: timeoutMs }));
+      await guardTab(tab, () =>
+        locator
+          .fill(requiredString(args, "fillText"), { timeout: timeoutMs })
+          .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+      );
       const isSecretText = await locator
         .evaluate(
           (element) => element instanceof HTMLInputElement && element.type === "password",
@@ -273,16 +301,10 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const tab = ctx.registry.currentTab(session);
       const expression = requiredString(args, "js");
       const isMainWorld = args.mainWorld === true;
-      // Patchright's 4th evaluate argument picks the world; the isolated world hides page globals but
-      // leaves no trace in the page's own JS realm.
-      // oxlint-disable-next-line typescript/unbound-method -- called with tab.page as this on the next line
-      const evaluate = tab.page.evaluate as unknown as (
-        fn: string,
-        arg: undefined,
-        options: undefined,
-        isolatedContext: boolean,
-      ) => Promise<unknown>;
-      const value = await guardTab(tab, () => evaluate.call(tab.page, expression, undefined, undefined, !isMainWorld));
+      // The isolated world hides page globals but leaves no trace in the page's own JS realm.
+      const value: unknown = await guardTab(tab, () =>
+        tab.page.evaluate(expression, undefined, undefined, !isMainWorld),
+      );
       // JSON has no undefined, so an expression without a value comes back as null.
       const json = JSON.stringify(value ?? null, null, 2);
       return deliver(ctx, session, args, {
@@ -1763,6 +1785,24 @@ async function navigate(
     const translated = translateError(err, "navigation_failed");
     throw (await proxy?.explainNavigationFailure(url, translated.message, startedAtMs)) ?? translated;
   }
+}
+
+// "Timeout 10000ms exceeded" does not say whether the target is missing, hidden or covered, and each calls for
+// a different next step.
+async function explainActionTimeout(err: unknown, locator: Locator, target: Target): Promise<never> {
+  if (!(err instanceof Error) || err.name !== "TimeoutError") throw err;
+  const state = await (async () => {
+    if ((await locator.count()) === 0) return "matches no element on the page";
+    if (!(await locator.isVisible())) return "matches an element that is not visible";
+    if (!(await locator.isEnabled())) return "matches a disabled element";
+    return "matches a visible element, but another element covers it or it keeps moving";
+  })().catch(() => undefined);
+  if (state === undefined) throw err;
+  throw new CommandError(
+    "timeout",
+    `${describeTarget(target)} ${state}`,
+    "run `patchrome snapshot` to see what the page shows now, then act on a ref from it",
+  );
 }
 
 // Playwright errors become the closed error set; anything unrecognised surfaces as the fallback code.

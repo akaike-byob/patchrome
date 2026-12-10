@@ -103,6 +103,7 @@ const pageOpenTimeoutMs = 15_000;
 const focusGraceMs = 500;
 const devToolsPortWaitMs = 10_000;
 const extensionWorkerWaitMs = 10_000;
+const ungroupTimeoutMs = 2_000;
 // src/ and dist/ both sit one level below the package root, next to extension/.
 const tabGroupsExtensionDir = fileURLToPath(new URL("../extension/tab-groups", import.meta.url));
 const proxyRulesExtensionDir = fileURLToPath(new URL("../extension/proxy-rules", import.meta.url));
@@ -176,13 +177,14 @@ export class PatchrightEngine implements BrowserEngine {
       ],
     });
     const context = this.#isHeadless ? await launched : await keepFocusDuring(launched, focusGraceMs);
+    // Set before the steps below, so close() ends this Chrome when one of them fails.
+    this.#context = context;
     context.on("close", () => {
       for (const listener of this.#closedListeners) listener();
     });
     const browser = context.browser();
     if (!browser) throw new Error("persistent context exposed no browser for a browser-level CDP session");
     this.#browserCdp = await browser.newBrowserCDPSession();
-    this.#context = context;
     // A persistent launch always opens a window with one blank tab; Chrome without a window never reports ready.
     this.#blankPage = context.pages()[0];
     const { id } = await this.#browserCdp.send("Extensions.loadUnpacked", {
@@ -261,6 +263,16 @@ export class PatchrightEngine implements BrowserEngine {
       if (this.#chromeQuitsWithLastWindow && isLastPage && this.#blankPage === undefined) {
         this.#blankPage = await this.#openTarget(true, undefined);
       }
+      // A tab of an isolated session has no group, and Chrome hides it from the extension.
+      await this.#ungroup(
+        (worker, targetIds) =>
+          evaluateInWorker(
+            worker,
+            (request) => (globalThis as unknown as TabGroupsWorker).patchromeUngroupTabs(request),
+            { targetIds },
+          ),
+        [page],
+      );
       await page.close();
     } finally {
       this.#closingPages.delete(page);
@@ -370,7 +382,10 @@ export class PatchrightEngine implements BrowserEngine {
       const storage: OriginStorage[] = [];
       for (const origin of origins) {
         await page.goto(`${origin}/`, { waitUntil: "commit" });
-        storage.push({ origin, ...(await page.evaluate(readOriginStorageInPage, undefined, undefined, true)) });
+        storage.push({
+          origin,
+          ...(await page.evaluate(readOriginStorageInPage, undefined, undefined, true)),
+        });
       }
       return { cookies, origins: storage };
     } finally {
@@ -413,7 +428,29 @@ export class PatchrightEngine implements BrowserEngine {
   }
 
   async close(): Promise<void> {
-    await this.#context?.close();
+    const context = this.#context;
+    if (context === undefined) return;
+    await this.#ungroup(
+      (worker) =>
+        evaluateInWorker(
+          worker,
+          () => (globalThis as unknown as TabGroupsWorker).patchromeUngroupEveryTab(),
+          undefined,
+        ),
+      [],
+    );
+    this.#context = undefined;
+    await context.close();
+  }
+
+  // Ungrouping only keeps Chrome's saved groups tidy, so a failure or a slow extension never holds up a close.
+  async #ungroup(ungroupIn: (worker: Worker, targetIds: string[]) => Promise<void>, pages: Page[]): Promise<void> {
+    if (this.#tabGroupsExtensionId === undefined) return;
+    const ungrouped = (async () => {
+      const targetIds = await Promise.all(pages.map((page) => this.#targetIdOf(page)));
+      await ungroupIn(await this.#extensionWorker(this.#tabGroupsExtensionId), targetIds);
+    })();
+    await settleWithin(ungrouped, ungroupTimeoutMs, () => new Error("ungroup timed out")).catch(() => {});
   }
 
   // The Windows Chrome keeps its profile on the Windows disk; the Linux profile dir holds only the launcher.
@@ -538,6 +575,8 @@ function launchArgsFor(mode: ProfileMode): string[] {
 interface TabGroupsWorker {
   patchromeGroupTabs(request: { targetIds: string[]; title: string; color: TabGroupColor }): Promise<void>;
   patchromeDescribeTabGroups(request: { targetIds: string[] }): Promise<TabGroupSummary[]>;
+  patchromeUngroupTabs(request: { targetIds: string[] }): Promise<void>;
+  patchromeUngroupEveryTab(): Promise<void>;
 }
 
 interface ProxyRulesWorker {
@@ -548,13 +587,7 @@ interface ProxyRulesWorker {
 
 // Patchright evaluates in an isolated world by default, where the extension's globals do not exist.
 function evaluateInWorker<Arg, Result>(worker: Worker, fn: (arg: Arg) => Promise<Result>, arg: Arg): Promise<Result> {
-  // oxlint-disable-next-line typescript/unbound-method -- called with worker as this on the next line
-  const evaluate = worker.evaluate as unknown as (
-    fn: (arg: Arg) => Promise<Result>,
-    arg: Arg,
-    isolatedContext: boolean,
-  ) => Promise<Result>;
-  return evaluate.call(worker, fn, arg, false);
+  return worker.evaluate(fn as (arg: unknown) => Promise<Result>, arg, false);
 }
 
 // Chrome writes the chosen port and the browser target path to DevToolsActivePort once it listens.

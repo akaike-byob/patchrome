@@ -1,4 +1,4 @@
-import { localActionData, parseCli } from "./cli.ts";
+import { localActionData, parseCli, withEvalScript } from "./cli.ts";
 import { DaemonConnection } from "./client.ts";
 import { CommandError, type DaemonStreamLine, type ErrorBody } from "./protocol.ts";
 
@@ -59,6 +59,8 @@ export class CommandRunner {
           case "logs":
           case "audit":
           case "create-profile":
+          case "list-profiles":
+          case "pause":
           case "history":
             return { ok: true, data: (await localActionData(parsed)).fields };
         }
@@ -69,6 +71,13 @@ export class CommandRunner {
           "--password-stdin reads the terminal's stdin, which pipe and the library do not have",
           "use --password-env <VAR> instead",
         );
+      if (parsed.args.jsFromStdin === true)
+        throw new CommandError(
+          "bad_args",
+          "eval - reads the terminal's stdin, which pipe and the library do not have",
+          "use eval --file <script.js> instead",
+        );
+      if (parsed.command === "eval") parsed.args = await withEvalScript(parsed.args);
       const response = await this.#connectionFor(parsed.profile).request({
         ...parsed,
         argv,

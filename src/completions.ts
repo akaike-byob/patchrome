@@ -28,6 +28,7 @@ _patchrome() {
     'switch:make a tab current'
     'close:close a tab'
     'goto:navigate the current tab'
+    'reload:reload the current tab'
     'snapshot:accessibility tree with refs'
     'screenshot:PNG of the current tab'
     'text:visible text'

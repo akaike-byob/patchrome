@@ -1,12 +1,14 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliOptions } from "./cli-options.ts";
-import { DaemonConnection } from "./client.ts";
+import { currentBuildId } from "./build-id.ts";
+import { DaemonConnection, noDaemonRunningPrefix } from "./client.ts";
 import { zshCompletionScript } from "./completions.ts";
 import { auditLine, readAuditLog } from "./copy-guard.ts";
-import { auditLogPathFrom, isValidName, profilePaths, sessionFolderName } from "./paths.ts";
-import { fixProfileMode, isProfileMode, profileModes } from "./profile-mode.ts";
+import { auditLogPathFrom, cacheRoot, isValidName, profilePaths, sessionFolderName } from "./paths.ts";
+import { fixProfileMode, isProfileMode, profileModes, readProfileMode } from "./profile-mode.ts";
 import {
   CommandError,
   exitCodeFor,
@@ -41,21 +43,23 @@ tabs and navigation
   switch <tab>
   close [tab]
   goto <url> [--wait ...]
+  reload [--wait ...]
 
 reading
   snapshot [--inline | --out <file>]
-  screenshot [--full] [<element>] [--out <file>]
+  screenshot [--full] [<element>] [--out <file> | <file>]
   text [<element>] [--inline | --out <file>]
-  eval <js> [--main-world] [--inline | --out <file>]
+  eval <js> | --file <script.js> | - [--main-world] [--inline | --out <file>]      - reads the script from stdin
   extract <schema.json|inline-json> [<element>] [--inline | --out <file>]
 
 waiting and watching
   wait <element> | --url <glob> | --title <text> [--gone]
   wait --load load|domcontentloaded|networkidle
+  wait <ms>
   watch [--events navigation,load,response,console,error] [--url <glob>] [--count <n>]
 
 acting
-  click <ref> | <element> | --at <x>,<y>
+  click <ref> | <element> | --at <x>,<y>          gives up after 10 s unless --timeout-ms says otherwise
   fill <ref> <text> | fill <element> <text>
   type <text>
   press <key>
@@ -102,13 +106,31 @@ debug profile only
 
 lifecycle
   profile create <name> --mode stealth|debug
+  profile list
   session
   session label <text>
   session close [session|pattern]
   sessions [pattern]
   daemon status|stop|logs
   audit [--count <n>]
-  completions zsh`;
+  completions zsh
+  help [command]
+  version`;
+
+// The lines of the usage text that describe one command, with the element legend when they mention one.
+export function usageFor(verb: string | undefined): string {
+  if (verb === undefined) return usage;
+  const lines = usage.split("\n").filter((line) => line.startsWith(`  ${verb} `) || line === `  ${verb}`);
+  if (lines.length === 0) return usage;
+  const legend = lines.some((line) => line.includes("<element>") || line.includes("<ref>"))
+    ? usage.split("\n").slice(2, 5)
+    : [];
+  return [
+    `usage: patchrome [--profile <name>] [--session <name>] [--json] [--timeout-ms <n>]`,
+    ...lines,
+    ...legend,
+  ].join("\n");
+}
 
 interface ParsedCli {
   profile: string;
@@ -124,6 +146,8 @@ export type LocalAction =
   | { kind: "logs"; profile: string; isJson: boolean }
   | { kind: "audit"; count: number; isJson: boolean }
   | { kind: "create-profile"; profile: string; mode: string; isJson: boolean }
+  | { kind: "list-profiles"; isJson: boolean }
+  | { kind: "pause"; pauseMs: number; isJson: boolean }
   | { kind: "completions"; shell: "zsh" }
   | {
       kind: "history";
@@ -163,7 +187,11 @@ export function parseCli(
       ? 600_000
       : verb === "state" && (positionals[1] === "import" || positionals[1] === "load" || positionals[1] === "export")
         ? 120_000
-        : 30_000;
+        : // An element that is not there after 10 s does not turn up at 30 s; the agent learns of a wrong
+          // target three times sooner.
+          verb === "click" || verb === "fill"
+          ? 10_000
+          : 30_000;
   const timeoutMs = values["timeout-ms"] === undefined ? defaultTimeoutMs : Number(values["timeout-ms"]);
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0)
     throw new CommandError("bad_args", `--timeout-ms must be a positive integer, got ${values["timeout-ms"]}`);
@@ -228,26 +256,54 @@ export function parseCli(
       command = "goto";
       args = { url: need(0, "url"), wait: values.wait };
       break;
+    case "reload":
+      refuseExtra(0);
+      command = "reload";
+      args = { wait: values.wait };
+      break;
     case "snapshot":
       refuseExtra(0);
       command = "snapshot";
       args = { inline: values.inline, out };
       break;
-    case "screenshot":
-      refuseExtra(0);
+    case "screenshot": {
+      refuseExtra(1);
+      // Agents write `screenshot shot.png` as often as `screenshot --out shot.png`.
+      const [positional] = rest;
+      const isRef = positional?.startsWith("@") === true;
+      if (positional !== undefined && !isRef && out !== undefined)
+        throw new CommandError("bad_args", `screenshot got two files, ${positional} and --out ${values.out}`);
       command = "screenshot";
-      args = { full: values.full, ...element, out };
+      args = {
+        full: values.full,
+        ...element,
+        ref: isRef ? positional : element.ref,
+        out: positional === undefined || isRef ? out : resolve(positional),
+      };
       break;
+    }
     case "text":
       refuseExtra(0);
       command = "text";
       args = { ...element, inline: values.inline, out };
       break;
-    case "eval":
+    case "eval": {
       refuseExtra(1);
       command = "eval";
-      args = { js: need(0, "js"), mainWorld: values["main-world"], inline: values.inline, out };
+      // A script in a file or on stdin skips shell quoting, which breaks on quotes inside the JavaScript.
+      if (values.file !== undefined && rest[0] !== undefined)
+        throw new CommandError("bad_args", "eval takes <js> or --file, not both");
+      const js = values.file === undefined && rest[0] !== "-" ? need(0, "js") : undefined;
+      args = {
+        js,
+        jsFile: values.file === undefined ? undefined : resolve(values.file),
+        jsFromStdin: rest[0] === "-",
+        mainWorld: values["main-world"],
+        inline: values.inline,
+        out,
+      };
       break;
+    }
     case "click":
       refuseExtra(1);
       command = "click";
@@ -286,6 +342,13 @@ export function parseCli(
       args = { schema: schemaArg(need(0, "schema")), ...element, inline: values.inline, out };
       break;
     case "wait":
+      if (rest[0] !== undefined && /^\d+$/.test(rest[0])) {
+        refuseExtra(1);
+        const pauseMs = Number(rest[0]);
+        if (pauseMs > timeoutMs)
+          throw new CommandError("bad_args", `wait ${pauseMs} is longer than the ${timeoutMs} ms timeout`);
+        return { kind: "pause", pauseMs, isJson: values.json };
+      }
       refuseExtra(0);
       command = "wait";
       if (values.ref !== undefined)
@@ -501,12 +564,16 @@ export function parseCli(
       break;
     case "profile": {
       refuseExtra(2);
-      const action = need(0, "create");
+      const action = need(0, "create|list");
+      if (action === "list") {
+        refuseExtra(1);
+        return { kind: "list-profiles", isJson: values.json };
+      }
       if (action !== "create")
         throw new CommandError(
           "bad_args",
           `profile ${action} is not a command`,
-          "profile create <name> --mode stealth|debug",
+          "profile create <name> --mode stealth|debug, profile list",
         );
       const name = need(1, "name");
       if (!isValidName(name))
@@ -628,6 +695,24 @@ export async function localActionData(
       ];
       return { lines, fields: { path: auditLogPathFrom(), entries: shown, unreadableLines } };
     }
+    case "list-profiles": {
+      const names = (await readdir(cacheRoot(), { withFileTypes: true }).catch(() => []))
+        .filter((entry) => entry.isDirectory() && isValidName(entry.name))
+        .map((entry) => entry.name)
+        .toSorted();
+      const profiles: Array<{ profile: string; mode: string }> = [];
+      for (const profile of names) {
+        const mode = await readProfileMode(profilePaths(profile));
+        if (mode !== undefined) profiles.push({ profile, mode });
+      }
+      return {
+        lines: profiles.length === 0 ? ["no profiles yet"] : profiles.map(({ profile, mode }) => `${profile} ${mode}`),
+        fields: { profiles },
+      };
+    }
+    case "pause":
+      await sleep(action.pauseMs);
+      return { lines: [`waited ${action.pauseMs} ms`], fields: { waitedMs: action.pauseMs } };
     case "create-profile": {
       if (!isProfileMode(action.mode))
         throw new CommandError("bad_args", `mode must be one of ${profileModes.join(", ")}`);
@@ -691,6 +776,51 @@ function print(response: DaemonResponse, isJson: boolean): number {
   return exitCodeFor(error.code);
 }
 
+// The daemon takes the script text; where the CLI read it from stays on this side.
+export async function withEvalScript(args: CommandArgs): Promise<CommandArgs> {
+  const { jsFile, jsFromStdin: _jsFromStdin, ...evalArgs } = args;
+  if (typeof jsFile !== "string") return evalArgs;
+  try {
+    return { ...evalArgs, js: await readFile(jsFile, "utf8") };
+  } catch {
+    throw new CommandError("bad_args", `cannot read the script ${jsFile}`);
+  }
+}
+
+async function textFromStdin(flag: string, example: string): Promise<string> {
+  if (process.stdin.isTTY) throw new CommandError("bad_args", `${flag} reads a pipe`, example);
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function nothingRunningAnswer(parsed: ParsedCli, err: unknown): CommandData | undefined {
+  const error = toCommandError(err);
+  if (error.code !== "daemon_unreachable" || !error.message.startsWith(noDaemonRunningPrefix)) return undefined;
+  const fields = { isRunning: false, profile: parsed.profile };
+  switch (parsed.command) {
+    case "daemon-status":
+    case "daemon-stop":
+      return { lines: [`no daemon is running for profile ${parsed.profile}; the next command starts one`], fields };
+    case "sessions":
+    case "session-close":
+      return { lines: [`no sessions: no daemon is running for profile ${parsed.profile}`], fields };
+    default:
+      return undefined;
+  }
+}
+
+// `--help` and `--version` are answered before parsing, which would refuse them as unknown flags.
+function helpOrVersion(argv: string[]): string | undefined {
+  const terminatorIndex = argv.indexOf("--");
+  const words = terminatorIndex === -1 ? argv : argv.slice(0, terminatorIndex);
+  const [verb] = words.filter((word) => !word.startsWith("-"));
+  if (verb === "version" || words.includes("--version") || words.includes("-V")) return currentBuildId();
+  if (words.includes("--help") || words.includes("-h")) return usageFor(verb === "help" ? undefined : verb);
+  if (verb === "help") return usageFor(words.filter((word) => !word.startsWith("-"))[1]);
+  return undefined;
+}
+
 async function main(argv: string[]): Promise<number> {
   if (argv[0] === "__daemon") {
     const profileFlagIndex = argv.indexOf("--profile");
@@ -709,6 +839,11 @@ async function main(argv: string[]): Promise<number> {
     return new Promise(() => {});
   }
 
+  const answer = helpOrVersion(argv);
+  if (answer !== undefined) {
+    process.stdout.write(`${answer}\n`);
+    return 0;
+  }
   const isJson = argv.includes("--json");
   const sessionFallback = () => resolveSessionName(process.env, process.ppid, lookupProcess);
   try {
@@ -728,12 +863,21 @@ async function main(argv: string[]): Promise<number> {
         case "logs":
         case "audit":
         case "create-profile":
+        case "list-profiles":
+        case "pause":
         case "history":
           return print({ id: 0, ok: true, data: await localActionData(parsed) }, parsed.isJson);
       }
     }
     if (parsed.args.passwordFromStdin === true)
       parsed.args = { ...parsed.args, passwordFromStdin: undefined, password: await passwordFromStdin() };
+    if (parsed.command === "eval") {
+      const js =
+        parsed.args.jsFromStdin === true
+          ? await textFromStdin("eval -", "patchrome eval - < script.js")
+          : parsed.args.js;
+      parsed.args = await withEvalScript({ ...parsed.args, js });
+    }
     const connection = new DaemonConnection(parsed.profile);
     try {
       const response = await connection.request({
@@ -742,6 +886,11 @@ async function main(argv: string[]): Promise<number> {
         onStream: (stream) => process.stdout.write(`${parsed.isJson ? JSON.stringify(stream.fields) : stream.line}\n`),
       });
       return print(response, parsed.isJson);
+    } catch (err) {
+      // Asking about a daemon that is not running is a question with an answer, not a failure.
+      const nothingRunning = parsed.shouldStartDaemon ? undefined : nothingRunningAnswer(parsed, err);
+      if (nothingRunning === undefined) throw err;
+      return print({ id: 0, ok: true, data: nothingRunning }, parsed.isJson);
     } finally {
       connection.close();
     }

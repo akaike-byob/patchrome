@@ -25,6 +25,7 @@ export const commandNames = [
   "switch",
   "close",
   "goto",
+  "reload",
   "snapshot",
   "click",
   "fill",

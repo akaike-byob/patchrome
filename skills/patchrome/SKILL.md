@@ -24,12 +24,15 @@ npx -y patchrome@latest fill @f1e5 "alice@example.com"
 npx -y patchrome@latest click @f1e6
 npx -y patchrome@latest wait --url '*/dashboard*'              # click returns before the next page loads
 npx -y patchrome@latest snapshot                               # refs from before a navigation are stale
+npx -y patchrome@latest session close                          # last: closes your tabs
 ```
 
 Copy refs exactly from the latest snapshot, from a line that has `[ref=...]`. A locator works anywhere
 a ref does and survives page changes: `--role button --name "Sign in"` (role and name as on the
 snapshot line), `--text <text>`, `--label <form label>` or `--selector <css>`, with `--exact`,
-`--nth <n>` and `--frame <iframe-css>`.
+`--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
+
+Your own localhost app: add `--profile debug` to every call; `console`, `errors` and `cdp` need it.
 
 ## Read the reference for the task
 
@@ -45,6 +48,12 @@ snapshot line), `--text <text>`, `--label <form label>` or `--selector <css>`, w
 
 ## Rules
 
+- Run `session close` when the task is done: open tabs slow the user's machine. Reuse a tab with
+  `goto`; `open` only for a page you need side by side.
+- Tabs idle for 15 minutes close. The next command reloads them and prints a `note:`; snapshot again.
+- Read with `snapshot`, `text` and `extract` first; `eval` is for what they cannot show. A script
+  longer than one line goes in a file: `eval --file check.js`.
+- Never pipe patchrome into `head` or `tail`: a pipe hides the exit code.
 - Never close, switch to or act on tabs you did not open. `tabs --all` is for looking only.
 - Read snapshot and text files with your file tools and grep them; never `cat` a large one whole.
 - Wait for a condition (`wait --url`, `wait --text`, `wait --selector`), never `sleep`. Quote globs:
@@ -59,9 +68,8 @@ snapshot line), `--text <text>`, `--label <form label>` or `--selector <css>`, w
 - Keep request volume low on protected sites: no tight loops of `goto`.
 - Proxy rules route every session in the profile: change them only when the user asks. Never put a
   proxy password in a command's words.
-- Session name comes from `--session`, `$PATCHROME_SESSION`, `$CLAUDE_CODE_SESSION_ID`, the tty, then
-  the parent process. If `patchrome session` prints a new name on each call, export
-  `PATCHROME_SESSION` for the whole task.
+- If `patchrome session` prints a new name on each call, export `PATCHROME_SESSION` for the whole
+  task.
 
 ## Errors
 
@@ -71,7 +79,7 @@ Exit code 0 ok, 1 command error, 2 bad usage. `--json` errors carry a `code`:
 |---|---|
 | `tab_gone` | current tab closed or none yet: `patchrome open <url>`; never grab another session's tab |
 | `ref_stale` | page changed since the snapshot: `patchrome snapshot`, pick the ref again, or use a locator |
-| `timeout` | snapshot to see the page state; raise `--timeout-ms` if the site is slow. A `did not finish` timeout means the call hung: do not repeat it unchanged |
+| `timeout` | the message says if a click target is missing, hidden or covered: snapshot, pick a ref. Raise `--timeout-ms` only for a slow site. `did not finish` means the call hung: do not repeat it unchanged |
 | `navigation_failed` | DNS, TLS or connection failure: check the URL, retry once |
 | `daemon_unreachable` | `patchrome daemon logs`; the next command restarts the daemon |
 | `daemon_outdated` | a CLI older than the daemon: rerun through `npx -y patchrome@latest`; if it still fails, tell the user |

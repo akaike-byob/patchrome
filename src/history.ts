@@ -44,6 +44,7 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
   switch (command) {
     case "open":
     case "goto":
+    case "reload":
     case "switch":
     case "close":
     case "click":

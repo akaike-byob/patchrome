@@ -7,6 +7,7 @@ const namePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // macOS caps a unix socket path at 104 bytes including the terminating NUL.
 const maxSocketPathBytes = 103;
 const defaultIdleMs = 30 * 60 * 1000;
+const defaultSessionIdleMs = 15 * 60 * 1000;
 
 export function isValidName(name: string): boolean {
   return namePattern.test(name);
@@ -81,11 +82,20 @@ export function isTestHeadlessFrom(env: NodeJS.ProcessEnv): boolean {
 }
 
 export function idleMsFrom(env: NodeJS.ProcessEnv): number {
-  const raw = env.PATCHROME_IDLE_MS;
-  if (raw === undefined) return defaultIdleMs;
-  const idleMs = Number(raw);
-  if (!Number.isInteger(idleMs) || idleMs <= 0) {
-    throw new CommandError("bad_args", `PATCHROME_IDLE_MS must be a positive integer, got ${raw}`);
+  return positiveMsFrom(env, "PATCHROME_IDLE_MS", defaultIdleMs);
+}
+
+// How long a session may go without a command before the daemon closes its tabs. Its next command reopens them.
+export function sessionIdleMsFrom(env: NodeJS.ProcessEnv): number {
+  return positiveMsFrom(env, "PATCHROME_SESSION_IDLE_MS", defaultSessionIdleMs);
+}
+
+function positiveMsFrom(env: NodeJS.ProcessEnv, variable: string, fallbackMs: number): number {
+  const raw = env[variable];
+  if (raw === undefined) return fallbackMs;
+  const ms = Number(raw);
+  if (!Number.isInteger(ms) || ms <= 0) {
+    throw new CommandError("bad_args", `${variable} must be a positive integer, got ${raw}`);
   }
-  return idleMs;
+  return ms;
 }
