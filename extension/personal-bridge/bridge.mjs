@@ -7,6 +7,11 @@ import { createServer } from "node:net";
 import { dirname } from "node:path";
 
 const [socketPath, logPath] = process.argv.slice(2);
+// On Windows the socket is a named pipe: it goes with its listener, has no file to remove and no mode to set.
+const isNamedPipe = socketPath.startsWith("\\\\.\\pipe\\");
+const removeSocketFile = () => {
+  if (!isNamedPipe) rmSync(socketPath, { force: true });
+};
 // Chrome closes the port on a host message over 1 MB, so larger ones go in pieces under that size.
 const pieceChars = 256 * 1024;
 const log = (line) => appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
@@ -56,12 +61,12 @@ process.stdin.on("data", (chunk) => {
 // Chrome closes stdin when the extension's port closes or Chrome quits.
 process.stdin.on("end", () => {
   log("Chrome closed the port");
-  rmSync(socketPath, { force: true });
+  removeSocketFile();
   process.exit(0);
 });
 
-rmSync(socketPath, { force: true });
-mkdirSync(dirname(socketPath), { recursive: true });
+removeSocketFile();
+mkdirSync(dirname(logPath), { recursive: true });
 createServer((connection) => {
   let unread = "";
   let isDaemon = false;
@@ -101,6 +106,6 @@ createServer((connection) => {
   });
   connection.on("error", (err) => log(`socket error: ${err.message}`));
 }).listen(socketPath, () => {
-  chmodSync(socketPath, 0o600);
+  if (!isNamedPipe) chmodSync(socketPath, 0o600);
   log(`listening on ${socketPath}`);
 });

@@ -1,18 +1,20 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { access, chmod, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { detectHostPlatform } from "./host-platform.ts";
-import { bridgePathsFrom } from "./paths.ts";
+import { bridgePathsFrom, isSocketListening, type BridgePaths } from "./paths.ts";
 
 // src/ and dist/ both sit one level below the package root, next to extension/.
 const packagedExtensionDir = fileURLToPath(new URL("../extension/personal", import.meta.url));
 const packagedBridgeScript = fileURLToPath(new URL("../extension/personal-bridge/bridge.mjs", import.meta.url));
 const bridgeHostName = "dev.patchrome.bridge";
+const runProgram = promisify(execFile);
 
 export interface ExtensionInstall {
   extensionDir: string;
@@ -21,9 +23,38 @@ export interface ExtensionInstall {
   hostManifestPath: string;
 }
 
-// Chrome reads a user's native messaging hosts from this folder of its user data dir.
+// Chrome reads a user's native messaging hosts from this folder of its user data dir. On Windows it reads the
+// registry instead, where a key under the user's own hive names a manifest kept beside the bridge.
 function hostManifestPathFrom(env: NodeJS.ProcessEnv): string {
+  if (process.platform === "win32") return join(bridgePathsFrom(env).bridgeDir, `${bridgeHostName}.json`);
   return join(chromeUserDataDirFrom(env), "NativeMessagingHosts", `${bridgeHostName}.json`);
+}
+
+const hostRegistryKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${bridgeHostName}`;
+
+// HKCU needs no administrator, and the key holds only the manifest's path.
+async function registerHostOnWindows(hostManifestPath: string): Promise<void> {
+  await runProgram("reg.exe", ["add", hostRegistryKey, "/ve", "/t", "REG_SZ", "/d", hostManifestPath, "/f"], {
+    windowsHide: true,
+  });
+}
+
+async function isHostRegisteredOnWindows(hostManifestPath: string): Promise<boolean> {
+  return runProgram("reg.exe", ["query", hostRegistryKey, "/ve"], { windowsHide: true }).then(
+    ({ stdout }) => stdout.includes(hostManifestPath),
+    () => false,
+  );
+}
+
+// cmd.exe expands %name% inside a batch file, so a percent sign in a path is doubled to stay a percent sign.
+function batchWord(text: string): string {
+  return `"${text.replaceAll("%", "%%")}"`;
+}
+
+function launcherScript(paths: BridgePaths): string {
+  const words = [process.execPath, paths.scriptPath, paths.socketPath, paths.logPath];
+  if (process.platform === "win32") return `@echo off\r\n${words.map(batchWord).join(" ")}\r\n`;
+  return `#!/bin/sh\nexec ${words.map((word) => `"${word}"`).join(" ")}\n`;
 }
 
 // Chrome derives an extension's id from its public key: the first 16 bytes of the key's SHA-256, one letter
@@ -46,10 +77,7 @@ export async function installExtension(env: NodeJS.ProcessEnv = process.env): Pr
   await mkdir(paths.runtimeDir, { recursive: true });
   await cp(packagedExtensionDir, paths.extensionDir, { recursive: true, force: true });
   await cp(packagedBridgeScript, paths.scriptPath, { force: true });
-  await writeFile(
-    paths.launcherPath,
-    `#!/bin/sh\nexec "${process.execPath}" "${paths.scriptPath}" "${paths.socketPath}" "${paths.logPath}"\n`,
-  );
+  await writeFile(paths.launcherPath, launcherScript(paths));
   await chmod(paths.launcherPath, 0o755);
   const { key, version } = await readManifest(paths.extensionDir);
   const extensionId = extensionIdOf(key);
@@ -68,6 +96,7 @@ export async function installExtension(env: NodeJS.ProcessEnv = process.env): Pr
       2,
     )}\n`,
   );
+  if (process.platform === "win32") await registerHostOnWindows(hostManifestPath);
   return { extensionDir: paths.extensionDir, extensionId, extensionVersion: version, hostManifestPath };
 }
 
@@ -157,8 +186,11 @@ export async function openChromeExtensionsPage(extensionDir: string): Promise<{ 
         .on("error", () => {})
         .unref();
       return { isPathCopied: false };
-    case "wsl":
     case "windows":
+      // `start` finds chrome.exe through the App Paths registry key, as the Run box does.
+      await run("cmd.exe", ["/d", "/c", "start", "", "chrome", "chrome://extensions"]);
+      return { isPathCopied: await run("clip.exe", [], extensionDir) };
+    case "wsl":
     case "unsupported":
       return { isPathCopied: false };
   }
@@ -190,8 +222,11 @@ export async function readExtensionStatus(env: NodeJS.ProcessEnv = process.env):
   );
   return {
     isInstalled:
-      installedVersion !== undefined && (await exists(hostManifestPath)) && (await exists(paths.launcherPath)),
-    isConnected: await exists(paths.socketPath),
+      installedVersion !== undefined &&
+      (await exists(hostManifestPath)) &&
+      (await exists(paths.launcherPath)) &&
+      (process.platform !== "win32" || (await isHostRegisteredOnWindows(hostManifestPath))),
+    isConnected: await isSocketListening(paths.socketPath),
     installedVersion,
     runningVersion: (await runningExtension(env))?.extensionVersion,
     packagedVersion: (await readManifest(packagedExtensionDir)).version,

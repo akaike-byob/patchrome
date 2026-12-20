@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, rm } from "node:fs/promises";
+import { isNamedPipe, removeSocketFile, restrictSocketFileToOwner } from "./paths.ts";
 import { createServer, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -147,8 +147,10 @@ export class CdpRelay {
   }
 
   // A unix socket, so no TCP port opens. The path after the colon is what the WebSocket upgrade asks for.
+  // A named pipe goes in with no `//`, which would make the URL parser read `\\.` as a host and drop the dot.
   endpointUrl(): string {
-    return `ws+unix://${this.#endpointSocketPath}:/devtools/browser/patchrome-relay`;
+    const socket = isNamedPipe(this.#endpointSocketPath) ? this.#endpointSocketPath : `//${this.#endpointSocketPath}`;
+    return `ws+unix:${socket}:/devtools/browser/patchrome-relay`;
   }
 
   // Patchright turns a refused CDP call into its own protocol error, which drops the refusal's code and hint.
@@ -215,7 +217,7 @@ export class CdpRelay {
     this.#bridge.destroy();
     this.#patchright?.destroy();
     this.#endpoint?.close();
-    void rm(this.#endpointSocketPath, { force: true });
+    void removeSocketFile(this.#endpointSocketPath);
     for (const { fail } of this.#waiting.values()) fail(new Error("the patchrome extension disconnected"));
     this.#waiting.clear();
     for (const listener of this.#closedListeners) listener();
@@ -388,7 +390,7 @@ export class CdpRelay {
 
   // A WebSocket server for the one client, Patchright, with what CDP needs: text frames, fragments, ping, close.
   async #listen(): Promise<void> {
-    await rm(this.#endpointSocketPath, { force: true });
+    await removeSocketFile(this.#endpointSocketPath);
     const endpoint = createServer();
     this.#endpoint = endpoint;
     endpoint.on("upgrade", (request, socket) => {
@@ -410,7 +412,7 @@ export class CdpRelay {
       endpoint.once("error", fail);
       endpoint.listen(this.#endpointSocketPath, done);
     });
-    await chmod(this.#endpointSocketPath, 0o600);
+    await restrictSocketFileToOwner(this.#endpointSocketPath);
   }
 }
 

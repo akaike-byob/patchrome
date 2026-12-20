@@ -81,6 +81,16 @@ export async function startWindowsDaemon(profile: string, env: NodeJS.ProcessEnv
   rememberCacheRoots(stdout, env);
 }
 
+// Runs the words on the Windows patchrome with this terminal, and gives back its exit code.
+export function runWindowsCli(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const { file, args } = windowsCliCommand(env);
+  return new Promise((done, fail) => {
+    const cli = spawn(file, [...args, ...argv], { cwd: windowsDriveDir(), stdio: "inherit" });
+    cli.once("error", (err) => fail(windowsCliFailure(err)));
+    cli.once("exit", (code) => done(code ?? 1));
+  });
+}
+
 function rememberCacheRoots(stdout: string, env: NodeJS.ProcessEnv): WindowsCacheRoots {
   const answer = stdout.trim().split(/\r?\n/).at(-1) ?? "";
   let windowsCacheRoot: string;

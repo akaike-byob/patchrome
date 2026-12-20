@@ -1,5 +1,6 @@
 import { installExtension, openChromeExtensionsPage, readExtensionStatus, updateExtension } from "./extension-setup.ts";
 import { defaultProfileFrom, saveDefaultProfile, userConfigPathFrom } from "./user-config.ts";
+import { isDaemonOnWindowsFrom, runWindowsCli } from "./wsl-windows-daemon.ts";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
@@ -792,7 +793,11 @@ export async function localActionData(
           `bridge registered with Chrome in ${install.hostManifestPath}`,
           "in chrome://extensions: turn on Developer mode, click Load unpacked, pick that folder",
           ...(isPathCopied
-            ? ["the folder path is on the clipboard: in the file dialog press Cmd+Shift+G, paste, Enter"]
+            ? [
+                process.platform === "win32"
+                  ? "the folder path is on the clipboard: paste it into the file dialog's Folder box, Enter"
+                  : "the folder path is on the clipboard: in the file dialog press Cmd+Shift+G, paste, Enter",
+              ]
             : []),
           "then run `patchrome extension status`; after a patchrome upgrade run `patchrome extension update`",
         ],
@@ -1018,14 +1023,18 @@ async function main(argv: string[]): Promise<number> {
             runner: new CommandRunner(process.env, () => parsed.session),
             isBail: parsed.isBail,
           });
+        // The extension lives in the Windows Chrome, so on WSL with the daemon on Windows these three belong
+        // to the Windows patchrome: its files, its registry key and its bridge pipe.
+        case "install-extension":
+        case "update-extension":
+        case "extension-status":
+          if (isDaemonOnWindowsFrom(process.env)) return await runWindowsCli(argv, process.env);
+          return print({ id: 0, ok: true, data: await localActionData(parsed) }, parsed.isJson);
         case "logs":
         case "audit":
         case "create-profile":
         case "list-profiles":
-        case "install-extension":
-        case "update-extension":
         case "save-default-profile":
-        case "extension-status":
         case "pause":
         case "history":
           return print({ id: 0, ok: true, data: await localActionData(parsed) }, parsed.isJson);
