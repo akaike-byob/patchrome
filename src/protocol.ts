@@ -5,6 +5,7 @@ import type { ReplayHint } from "./history.ts";
 export const errorCodes = [
   "tab_gone",
   "ref_stale",
+  "dialog_open",
   "timeout",
   "navigation_failed",
   "unsupported_in_stealth",
@@ -31,6 +32,7 @@ export const commandNames = [
   "fill",
   "press",
   "type",
+  "dialog",
   "challenge",
   "screenshot",
   "text",
@@ -138,6 +140,7 @@ export function exitCodeFor(code: ErrorCode): number {
       return 2;
     case "tab_gone":
     case "ref_stale":
+    case "dialog_open":
     case "timeout":
     case "navigation_failed":
     case "unsupported_in_stealth":

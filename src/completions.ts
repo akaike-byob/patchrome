@@ -40,6 +40,7 @@ _patchrome() {
     'fill:fill a ref or locator'
     'press:press a key'
     'type:type text into the focused element'
+    'dialog:accept or dismiss an alert, confirm or prompt'
     'challenge:detect a CAPTCHA, or hand it to a person'
     'network:list, get or record requests'
     'route:block or mock requests'
@@ -111,6 +112,7 @@ _patchrome() {
         fill) _arguments $locator_args ;;
         text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
+        dialog) _values 'answer' accept dismiss ;;
         challenge) _arguments '--handoff[raise the tab and wait for a person]' ;;
         watch) _arguments '--events[event kinds]:events:_values -s , event navigation load response console error' '--url[URL glob]:glob:' '--count[stop after n events]:n:' ;;
       esac

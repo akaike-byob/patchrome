@@ -286,6 +286,17 @@ export function startFixtureServer(): Promise<FixtureServer> {
         code.addEventListener("input", (event) => parent.postMessage({ kind: "typed", value: code.value, isTrusted: event.isTrusted }, "*"));
       </script>`,
     }),
+    // A confirm and a prompt behind buttons, and a button under a cookie banner.
+    "/dialogs": () => ({
+      body: `<title>dialogs</title>
+        <button id="delete" onclick="document.querySelector('#out').textContent = confirm('Delete this record?') ? 'deleted' : 'kept'">Delete</button>
+        <button id="ask" onclick="document.querySelector('#out').textContent = 'name ' + prompt('Your name?', 'nobody')">Ask</button>
+        <p id="out">idle</p>
+        <button id="buy" style="position:absolute;top:200px;left:20px">Buy now</button>
+        <div id="cookie-banner" role="dialog" aria-label="Cookie consent" style="position:fixed;top:150px;left:0;width:100%;height:200px;background:#ccc">
+          <span>We use cookies</span> <button>Accept all</button>
+        </div>`,
+    }),
     "/files": () => ({
       body: `<title>files</title>
         <input type="file" id="one" aria-label="one">

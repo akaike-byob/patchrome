@@ -136,6 +136,65 @@ describe("sessions and commands in one shared Chrome", () => {
     expect((await runCli(home, "unreachable", ["tabs"])).json.data?.tabs).toEqual([]);
   });
 
+  it("reports a dialog on the action that opens it and pauses the tab until it is answered", async () => {
+    await runCli(home, "dialogs", ["open", `${fixture.origin}/dialogs`]);
+    const outText = async () => (await runCli(home, "dialogs", ["text", "--selector", "#out", "--inline"])).json;
+
+    const clicked = await runCli(home, "dialogs", ["click", "--selector", "#delete"]);
+    expect(clicked.exitCode).toBe(0);
+    expect(clicked.json.data?.dialog).toEqual({ type: "confirm", message: "Delete this record?", defaultValue: "" });
+    const whilePaused = await outText();
+    expect(whilePaused.error?.code).toBe("dialog_open");
+    expect(whilePaused.error?.message).toContain("Delete this record?");
+    expect((await runCli(home, "dialogs", ["dialog", "accept"])).json).toMatchObject({ ok: true });
+    expect((await outText()).data?.text).toBe("deleted");
+
+    await runCli(home, "dialogs", ["click", "--selector", "#delete"]);
+    await runCli(home, "dialogs", ["dialog", "dismiss"]);
+    expect((await outText()).data?.text).toBe("kept");
+
+    await runCli(home, "dialogs", ["click", "--selector", "#ask"]);
+    expect((await runCli(home, "dialogs", ["dialog", "dismiss", "text"])).json.error?.code).toBe("bad_args");
+    await runCli(home, "dialogs", ["dialog", "accept", "Ada"]);
+    expect((await outText()).data?.text).toBe("name Ada");
+
+    const withoutDialog = await runCli(home, "dialogs", ["dialog", "accept"]);
+    expect(withoutDialog.exitCode).toBe(2);
+    expect(withoutDialog.json.error?.code).toBe("bad_args");
+
+    const evalAlert = await runCli(home, "dialogs", ["eval", "alert('from eval')"]);
+    expect(evalAlert.json.error?.code).toBe("dialog_open");
+    expect((await runCli(home, "dialogs", ["close"])).json).toMatchObject({ ok: true });
+  });
+
+  it("names the element that covers a click target", async () => {
+    await runCli(home, "covered", ["open", `${fixture.origin}/dialogs`]);
+    const blocked = await runCli(home, "covered", ["click", "--selector", "#buy", "--timeout-ms", "2000"]);
+    expect(blocked.json.error?.code).toBe("timeout");
+    expect(blocked.json.error?.message).toContain(
+      'is covered by <div id="cookie-banner" role="dialog" aria-label="Cookie consent"> "We use cookies Accept all"',
+    );
+  });
+
+  it("never closes a tab another session opened", async () => {
+    const owned = await runCli(home, "owner", ["open", `${fixture.origin}/form?name=owned`]);
+    await runCli(home, "intruder", ["open", `${fixture.origin}/form?name=intruder`]);
+
+    const closeByTabId = await runCli(home, "intruder", ["close", String(owned.json.data?.tab)]);
+    expect(closeByTabId.exitCode).toBe(2);
+    expect(closeByTabId.json.error?.code).toBe("bad_args");
+
+    expect((await runCli(home, "intruder", ["session", "close"])).json).toMatchObject({
+      ok: true,
+      data: { closedTabs: 1 },
+    });
+    expect((await runCli(home, "owner", ["tabs"])).json.data?.tabs).toMatchObject([{ id: owned.json.data?.tab }]);
+    expect((await runCli(home, "owner", ["text", "--inline"])).json).toMatchObject({
+      ok: true,
+      data: { text: expect.stringContaining("owned") },
+    });
+  });
+
   it("closes a session's tabs and forgets it", async () => {
     await runCli(home, "done", ["open", `${fixture.origin}/form?name=done`]);
     expect((await runCli(home, "done", ["session", "close"])).json).toMatchObject({

@@ -202,6 +202,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `click --selector <css> [--frame <iframe-css>]` | act on elements a snapshot cannot show: CSS pierces closed shadow roots |
 | `click --at <x>,<y>` | trusted click at viewport pixels, reaching any iframe under the point |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
+| `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
 | `text [<element>] [--inline\|--out <file>]` | visible text; over 2 KB goes to a file |
 | `screenshot [--full] [<element>] [--out <file>\|<file>]` | PNG to a file |
@@ -264,7 +265,8 @@ closed set:
 |---|---|---|
 | `tab_gone` | your current tab closed, or you have none | `patchrome open <url>` |
 | `ref_stale` | the page navigated since your last snapshot | `patchrome snapshot` |
-| `timeout` | the element or page did not arrive in time | snapshot, or raise `--timeout-ms` |
+| `dialog_open` | an alert, confirm or prompt is open and the page is paused | `patchrome dialog accept` or `patchrome dialog dismiss` |
+| `timeout` | the element or page did not arrive in time; a blocked click names the element that covers the target | snapshot, or raise `--timeout-ms` |
 | `navigation_failed` | DNS, TLS or connection failure | check the URL |
 | `daemon_unreachable` | the daemon is down, did not start, or stopped answering and was killed | `patchrome daemon logs`, then run the command again |
 | `daemon_outdated` | the daemon was started by a newer or unrelated patchrome build | `npx -y patchrome@latest`, or `patchrome daemon stop` when no agent is browsing |
