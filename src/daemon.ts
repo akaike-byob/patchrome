@@ -11,6 +11,7 @@ import { detectHostPlatform } from "./host-platform.ts";
 import { hostPromptsFor } from "./host-prompts.ts";
 import { restoreSession, runCommand, type CommandContext } from "./commands.ts";
 import { chromeHostFor, PatchrightEngine, type BrowserEngine } from "./engine.ts";
+import { PersonalChromeEngine } from "./personal-chrome-engine.ts";
 import { chromeLaunchError, listDisplays, resolveDisplay } from "./display.ts";
 import { PopupFocusReturn } from "./focus.ts";
 import { PageDiagnostics } from "./diagnostics.ts";
@@ -20,6 +21,7 @@ import { appendHistoryStep, historyFileName, isReplayable, replayStep } from "./
 import {
   approvalBundlesDirFrom,
   auditLogPathFrom,
+  bridgePathsFrom,
   idleMsFrom,
   sessionIdleMsFrom,
   isTestHeadlessFrom,
@@ -115,13 +117,25 @@ export async function runDaemon(
   const isHeadless = isTestHeadlessFrom(env);
   const hostPlatform = detectHostPlatform();
   const chromeHost = chromeHostFor(hostPlatform);
-  const engine: BrowserEngine = new PatchrightEngine({
-    chromeHost,
-    isHeadless,
-    // macOS Chrome keeps running with no window open; Windows and Linux Chrome quit with their last one.
-    chromeQuitsWithLastWindow: !isHeadless && hostPlatform !== "macos",
-    trustedSpkiHashes: (options.trustedCertificates ?? []).map(spkiHashOf),
-  });
+  const engine = ((): BrowserEngine => {
+    switch (mode) {
+      case "stealth":
+      case "debug":
+        return new PatchrightEngine({
+          chromeHost,
+          isHeadless,
+          // macOS Chrome keeps running with no window open; Windows and Linux Chrome quit with their last one.
+          chromeQuitsWithLastWindow: !isHeadless && hostPlatform !== "macos",
+          trustedSpkiHashes: (options.trustedCertificates ?? []).map(spkiHashOf),
+        });
+      case "personal":
+        return new PersonalChromeEngine({
+          bridgeSocketPath: bridgePathsFrom(env).socketPath,
+          endpointSocketPath: paths.relaySocketPath,
+          hostPlatform,
+        });
+    }
+  })();
   const proxy = new ProxyRouting({
     paths: { configPath: paths.proxyConfigPath, secretsPath: paths.proxySecretsPath },
     engine,
@@ -175,6 +189,7 @@ export async function runDaemon(
       void regroupTabs(tab.session);
       switch (mode) {
         case "stealth":
+        case "personal":
           break;
         case "debug":
           consoleCaptureByTab.set(
@@ -403,6 +418,15 @@ export async function runDaemon(
 
   // Chrome inherits this process's environment, so a display picked here is the one it opens on.
   async function launchBrowser(): Promise<void> {
+    switch (mode) {
+      case "stealth":
+      case "debug":
+        break;
+      // The person's Chrome already has a display and its own network settings, and it is never ended from here.
+      case "personal":
+        await engine.launch(paths.chromeProfileDir, mode);
+        return;
+    }
     const displays = listDisplays(env);
     const choice = resolveDisplay(detectHostPlatform(), env, displays, isHeadless);
     switch (choice.kind) {

@@ -7,6 +7,8 @@ export const cliOptions = {
   "timeout-ms": { type: "string" },
   wait: { type: "string" },
   all: { type: "boolean", default: false },
+  open: { type: "boolean", default: false },
+  shared: { type: "boolean", default: false },
   inline: { type: "boolean", default: false },
   full: { type: "boolean", default: false },
   ref: { type: "string" },

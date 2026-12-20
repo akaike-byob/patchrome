@@ -4,7 +4,7 @@ import { z } from "zod";
 import { CommandError } from "./protocol.ts";
 import { parseJsonInput } from "./validate.ts";
 
-export const profileModes = ["stealth", "debug"] as const;
+export const profileModes = ["stealth", "debug", "personal"] as const;
 export type ProfileMode = (typeof profileModes)[number];
 
 export function isProfileMode(value: string): value is ProfileMode {
@@ -13,7 +13,9 @@ export function isProfileMode(value: string): value is ProfileMode {
 
 // A profile nobody created explicitly takes its mode from its name, so `--profile debug` just works.
 export function defaultModeFor(profile: string): ProfileMode {
-  return profile === "debug" ? "debug" : "stealth";
+  if (profile === "debug") return "debug";
+  if (profile === "personal") return "personal";
+  return "stealth";
 }
 
 export async function readProfileMode(paths: ProfilePaths): Promise<ProfileMode | undefined> {

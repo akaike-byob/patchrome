@@ -1,0 +1,436 @@
+// Relays CDP between the bridge (a native messaging host) and chrome.debugger. It attaches only tabs patchrome
+// opened, their popups, and tabs the person handed over. It holds the access rules, so a faulty command from the
+// daemon cannot reach any other tab. It injects nothing into pages.
+const bridgeHostName = "dev.patchrome.bridge";
+const cdpVersion = "1.3";
+const reconnectMs = 1000;
+// Long enough for the answer to reach the CLI before the reload closes the bridge.
+const reloadDelayMs = 200;
+const workerStartedAtMs = Date.now();
+const approvalWindow = { width: 440, height: 300 };
+
+let bridge;
+let lastBridgeError;
+// Tabs patchrome opened, and popups its tabs opened. They close when their session ends.
+const agentTabIds = new Set();
+// The person's own tabs that a session is driving now. They are detached, never closed.
+const adoptedTabIds = new Set();
+// Which session drives each adopted tab, for the popup.
+const sessionByAdoptedTab = new Map();
+const piecesBySplitId = new Map();
+const pendingApprovals = new Map();
+let nextApprovalId = 1;
+
+class Refusal extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// --- Settings. Shared tabs live for the browser session; the host lists and Pause live until changed.
+
+async function sharedTabIds() {
+  return new Set((await chrome.storage.session.get({ sharedTabIds: [] })).sharedTabIds);
+}
+
+async function setShared(tabId, isShared) {
+  const shared = await sharedTabIds();
+  if (isShared) shared.add(tabId);
+  else shared.delete(tabId);
+  await chrome.storage.session.set({ sharedTabIds: [...shared] });
+  await markTab(tabId);
+}
+
+async function settings() {
+  return chrome.storage.local.get({ blockedHosts: [], allowedHosts: [], isPaused: false });
+}
+
+// A listed host covers its subdomains.
+function isListed(hosts, host) {
+  return hosts.some((listed) => host === listed || host.endsWith(`.${listed}`));
+}
+
+function hostOf(url) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return protocol === "http:" || protocol === "https:" ? hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// --- Bridge.
+
+function connectBridge() {
+  if (bridge) return;
+  bridge = chrome.runtime.connectNative(bridgeHostName);
+  bridge.onMessage.addListener(receive);
+  bridge.onDisconnect.addListener(() => {
+    lastBridgeError = chrome.runtime.lastError?.message;
+    bridge = undefined;
+    setTimeout(connectBridge, reconnectMs);
+  });
+}
+
+function sendToBridge(message) {
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a runtime Port, which takes no origin
+  bridge?.postMessage(message);
+}
+
+// The bridge splits a message over Chrome's 1 MB limit into pieces.
+function receive(message) {
+  if (message.splitId === undefined) return void handle(message);
+  const pieces = piecesBySplitId.get(message.splitId) ?? [];
+  pieces[message.index] = message.text;
+  piecesBySplitId.set(message.splitId, pieces);
+  if (message.index !== message.count - 1) return;
+  piecesBySplitId.delete(message.splitId);
+  void handle(JSON.parse(pieces.join("")));
+}
+
+async function handle(message) {
+  if (message.kind === "daemonGone") return void letGoOfEveryTab().catch(() => {});
+  try {
+    sendToBridge({ id: message.id, value: await valueFor(message) });
+  } catch (error) {
+    sendToBridge({ id: message.id, error: String(error?.message ?? error), code: error?.code });
+  }
+}
+
+async function valueFor({
+  kind,
+  tabId,
+  tabIds,
+  sessionId,
+  method,
+  params,
+  title,
+  color,
+  scope,
+  session,
+  approvalWaitMs,
+}) {
+  if (kind === "hello")
+    return {
+      userAgent: navigator.userAgent,
+      extensionVersion: chrome.runtime.getManifest().version,
+      // Changes on every reload, which is how `patchrome extension update` sees its reload happen.
+      workerStartedAtMs,
+    };
+  // `patchrome extension update` copied new files; Chrome reads them when the extension reloads. Tabs are let
+  // go first, so none stays attached to an extension that is gone.
+  if (kind === "reloadExtension") {
+    await letGoOfEveryTab().catch(() => {});
+    setTimeout(() => chrome.runtime.reload(), reloadDelayMs);
+    return {};
+  }
+  // The hot path: no storage read. Pause detaches every tab, so a paused extension has no attached tab to command.
+  if (kind === "command") {
+    requireAttached(tabId);
+    await requireCookieReadAllowed(method, params);
+    return (await chrome.debugger.sendCommand({ tabId, ...(sessionId ? { sessionId } : {}) }, method, params)) ?? {};
+  }
+  if ((await settings()).isPaused)
+    throw new Refusal("setup_required", "patchrome is paused in the extension's popup; turn Pause off there");
+  switch (kind) {
+    case "openTab": {
+      const tab = await chrome.tabs.create({ url: "about:blank", active: false });
+      agentTabIds.add(tab.id);
+      const targetInfo = await attachDebugger(tab.id);
+      return { tabId: tab.id, targetInfo };
+    }
+    case "listTabs":
+      return listTabs(scope);
+    case "adoptTab":
+      return adoptTab(tabId, session, approvalWaitMs);
+    case "releaseTab":
+      if (!adoptedTabIds.has(tabId)) throw new Refusal("bad_args", `tab ${tabId} is not one of your own tabs`);
+      await letGoOfAdopted(tabId, "released");
+      return {};
+    case "closeTab":
+      if (!agentTabIds.has(tabId)) throw new Refusal("bad_args", `tab ${tabId} was not opened by patchrome`);
+      await closeTabs([tabId]);
+      return {};
+    case "raiseTab": {
+      requireAttached(tabId);
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+      return {};
+    }
+    case "groupTabs":
+      // The person's own tabs stay where the person put them.
+      await groupTabs(
+        tabIds.filter((id) => agentTabIds.has(id)),
+        title,
+        color,
+      );
+      return {};
+    case "describeTabGroups":
+      return describeTabGroups(tabIds.filter((id) => agentTabIds.has(id)));
+    case "letGoOfEveryTab":
+      await letGoOfEveryTab();
+      return {};
+  }
+  throw new Error(`unknown kind ${kind}`);
+}
+
+// A tab's session can ask Chrome for any site's cookies. Only the cookies of named URLs off the blocked list pass.
+async function requireCookieReadAllowed(method, params) {
+  if (method === "Network.getAllCookies" || method === "Storage.getCookies")
+    throw new Refusal("bad_args", `${method} would read every login in this Chrome`);
+  if (method !== "Network.getCookies" || params?.urls === undefined) return;
+  const { blockedHosts } = await settings();
+  const blocked = params.urls.map(hostOf).find((host) => host !== undefined && isListed(blockedHosts, host));
+  if (blocked !== undefined) throw new Refusal("adopt_denied", `${blocked} is on the blocked sites list`);
+}
+
+function requireAttached(tabId) {
+  if (!agentTabIds.has(tabId) && !adoptedTabIds.has(tabId))
+    throw new Refusal("tab_gone", `tab ${tabId} is not attached to patchrome`);
+}
+
+async function attachDebugger(tabId) {
+  await chrome.debugger.attach({ tabId }, cdpVersion);
+  void markTab(tabId);
+  return (await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo")).targetInfo;
+}
+
+// --- The person's own tabs.
+
+async function listTabs(scope) {
+  const shared = await sharedTabIds();
+  const { blockedHosts } = await settings();
+  return (await chrome.tabs.query({}))
+    .filter((tab) => {
+      const host = hostOf(tab.url ?? "");
+      if (host === undefined || isListed(blockedHosts, host) || agentTabIds.has(tab.id)) return false;
+      return scope === "open" || shared.has(tab.id);
+    })
+    .map((tab) => ({
+      tabId: tab.id,
+      title: tab.title ?? "",
+      url: tab.url,
+      isShared: shared.has(tab.id),
+      isAdopted: adoptedTabIds.has(tab.id),
+    }));
+}
+
+async function adoptTab(tabId, session, approvalWaitMs) {
+  const tab = await chrome.tabs.get(tabId).catch(() => {
+    throw new Refusal("bad_args", `Chrome has no tab ${tabId}`);
+  });
+  if (agentTabIds.has(tabId)) throw new Refusal("bad_args", `tab ${tabId} is already a patchrome tab`);
+  if (adoptedTabIds.has(tabId)) throw new Refusal("bad_args", `tab ${tabId} is already adopted by a session`);
+  const host = hostOf(tab.url ?? "");
+  if (host === undefined) throw new Refusal("bad_args", `tab ${tabId} shows ${tab.url}, which is not a web page`);
+  const { blockedHosts, allowedHosts } = await settings();
+  if (isListed(blockedHosts, host))
+    throw new Refusal("adopt_denied", `${host} is on the blocked sites list in the patchrome extension's options`);
+  if (!(await sharedTabIds()).has(tabId) && !isListed(allowedHosts, host)) {
+    const decision = await askPerson({ tabId, title: tab.title ?? "", host, session, approvalWaitMs });
+    if (decision === "deny") throw new Refusal("adopt_denied", `you denied session ${session} the tab on ${host}`);
+    if (decision === "always") await chrome.storage.local.set({ allowedHosts: [...new Set([...allowedHosts, host])] });
+  }
+  adoptedTabIds.add(tabId);
+  sessionByAdoptedTab.set(tabId, session);
+  try {
+    return { tabId, targetInfo: await attachDebugger(tabId) };
+  } catch (error) {
+    adoptedTabIds.delete(tabId);
+    throw error;
+  }
+}
+
+// Opens a small window that names the tab and the session, and waits for the person's click.
+function askPerson({ tabId, title, host, session, approvalWaitMs }) {
+  const approvalId = String(nextApprovalId++);
+  return new Promise((decide) => {
+    const query = new URLSearchParams({ approvalId, title, host, session });
+    let windowId;
+    const settle = (decision) => {
+      if (!pendingApprovals.delete(approvalId)) return;
+      clearTimeout(expiry);
+      if (windowId !== undefined) chrome.windows.remove(windowId).catch(() => {});
+      decide(decision);
+    };
+    const expiry = setTimeout(() => settle("deny"), approvalWaitMs);
+    pendingApprovals.set(approvalId, { settle, tabId, windowIdIs: (id) => id === windowId });
+    chrome.windows.create({ url: `approval.html?${query}`, type: "popup", focused: true, ...approvalWindow }).then(
+      (created) => (windowId = created.id),
+      () => settle("deny"),
+    );
+  });
+}
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  for (const { settle, windowIdIs } of pendingApprovals.values()) if (windowIdIs(windowId)) settle("deny");
+});
+
+async function letGoOfAdopted(tabId, reason) {
+  if (!adoptedTabIds.delete(tabId)) return;
+  await chrome.debugger.detach({ tabId }).catch(() => {});
+  // Chrome reports no detach event for a detach the extension asked for.
+  sendToBridge({ kind: "detached", tabId, reason });
+  void markTab(tabId);
+}
+
+// Chrome saves every tab group and keeps it after its tabs close, so a tab leaves its group before it closes.
+async function closeTabs(tabIds) {
+  await chrome.tabs.ungroup(tabIds).catch(() => {});
+  await chrome.tabs.remove(tabIds);
+}
+
+// The daemon stopped, or the person paused: patchrome's tabs close and the person's tabs are handed back.
+async function letGoOfEveryTab() {
+  for (const tabId of adoptedTabIds) await letGoOfAdopted(tabId, "released");
+  const tabIds = [...agentTabIds];
+  if (tabIds.length > 0) await closeTabs(tabIds);
+}
+
+// A group cannot span windows, so each window gets one. A tab already in a group keeps that group.
+async function groupTabs(tabIds, title, color) {
+  const tabsByWindow = new Map();
+  for (const tab of await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId))))
+    tabsByWindow.set(tab.windowId, [...(tabsByWindow.get(tab.windowId) ?? []), tab]);
+  for (const tabs of tabsByWindow.values()) {
+    const existingGroupId = tabs.find((tab) => tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)?.groupId;
+    const groupId = await chrome.tabs.group({
+      tabIds: tabs.map((tab) => tab.id),
+      ...(existingGroupId === undefined ? {} : { groupId: existingGroupId }),
+    });
+    await chrome.tabGroups.update(groupId, { title, color });
+  }
+}
+
+async function describeTabGroups(tabIds) {
+  const tabCountByGroup = new Map();
+  for (const tab of await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId)))) {
+    if (tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) continue;
+    tabCountByGroup.set(tab.groupId, (tabCountByGroup.get(tab.groupId) ?? 0) + 1);
+  }
+  return Promise.all(
+    [...tabCountByGroup].map(async ([groupId, tabCount]) => {
+      const group = await chrome.tabGroups.get(groupId);
+      return { title: group.title ?? "", color: group.color, tabCount };
+    }),
+  );
+}
+
+// The toolbar icon shows, per tab, whether patchrome can reach it.
+async function markTab(tabId) {
+  const text =
+    agentTabIds.has(tabId) || adoptedTabIds.has(tabId) ? "on" : (await sharedTabIds()).has(tabId) ? "sh" : "";
+  await chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  if (text !== "")
+    await chrome.action
+      .setBadgeBackgroundColor({ tabId, color: text === "on" ? "#2f6fed" : "#8a8f98" })
+      .catch(() => {});
+}
+
+// --- Chrome events.
+
+chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
+  if (!agentTabIds.has(tabId) && !adoptedTabIds.has(tabId)) return;
+  sendToBridge({ kind: "event", tabId, sessionId, method, params });
+});
+// Fires when the tab closes, and when the person clicks Cancel on Chrome's debugging bar.
+chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
+  const wasAttached = agentTabIds.delete(tabId);
+  if (!adoptedTabIds.delete(tabId) && !wasAttached) return;
+  sendToBridge({ kind: "detached", tabId, reason });
+  void markTab(tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void setShared(tabId, false).catch(() => {});
+});
+// A popup belongs to the session whose tab opened it, so it is attached as soon as Chrome reports it. A tab's
+// openerTabId names the active tab, not the tab whose page opened it, so the source comes from webNavigation.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
+  if (!agentTabIds.has(sourceTabId) && !adoptedTabIds.has(sourceTabId)) return;
+  agentTabIds.add(tabId);
+  attachDebugger(tabId).then(
+    (targetInfo) => sendToBridge({ kind: "tabOpened", tabId, targetInfo }),
+    () => agentTabIds.delete(tabId),
+  );
+});
+// An attached tab that heads for a blocked site is let go before the page loads.
+chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
+  if (frameId !== 0 || (!agentTabIds.has(tabId) && !adoptedTabIds.has(tabId))) return;
+  const host = hostOf(url);
+  if (host === undefined) return;
+  void settings().then(async ({ blockedHosts }) => {
+    if (!isListed(blockedHosts, host)) return;
+    if (adoptedTabIds.has(tabId)) await letGoOfAdopted(tabId, "blocked_site");
+    else await closeTabs([tabId]);
+  });
+});
+
+// --- The popup, the options page and the approval window.
+
+async function popupState() {
+  const shared = await sharedTabIds();
+  const { blockedHosts, allowedHosts, isPaused } = await settings();
+  const describe = async (tabId) => {
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    return tab === undefined ? undefined : { tabId, title: tab.title || tab.url || "tab" };
+  };
+  const present = (tabs) => tabs.filter((tab) => tab !== undefined);
+  return {
+    isConnected: bridge !== undefined,
+    lastBridgeError,
+    isPaused,
+    agentTabs: present(await Promise.all([...agentTabIds].map(describe))),
+    // The person's own tabs a session is driving now, shared first or allowed in the approval window.
+    adoptedTabs: present(await Promise.all([...adoptedTabIds].map(describe))).map((tab) => ({
+      ...tab,
+      session: sessionByAdoptedTab.get(tab.tabId) ?? "",
+    })),
+    sharedTabs: present(await Promise.all([...shared].filter((tabId) => !adoptedTabIds.has(tabId)).map(describe))),
+    blockedCount: blockedHosts.length,
+    allowedCount: allowedHosts.length,
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  (async () => {
+    switch (message.kind) {
+      case "popupState":
+        return popupState();
+      case "shareTab": {
+        const tab = await chrome.tabs.get(message.tabId);
+        const host = hostOf(tab.url ?? "");
+        if (host === undefined) return { error: "Only web pages can be shared." };
+        if (isListed((await settings()).blockedHosts, host)) return { error: `${host} is on your blocked sites list.` };
+        await setShared(message.tabId, true);
+        return popupState();
+      }
+      case "unshareTab":
+        await setShared(message.tabId, false);
+        await letGoOfAdopted(message.tabId, "released");
+        return popupState();
+      case "takeBackTab":
+        await letGoOfAdopted(message.tabId, "released");
+        return popupState();
+      case "setPaused":
+        await chrome.storage.local.set({ isPaused: message.isPaused });
+        if (message.isPaused) await letGoOfEveryTab();
+        return popupState();
+      case "adoptDecision":
+        pendingApprovals.get(message.approvalId)?.settle(message.decision);
+        return {};
+    }
+    return {};
+  })().then(respond, (error) => respond({ error: String(error?.message ?? error) }));
+  // Keeps the channel open for the async answer.
+  return true;
+});
+
+// Chrome starts the worker with the browser. The open native port keeps it alive; the alarm brings the bridge
+// back if Chrome stopped the worker anyway.
+chrome.runtime.onStartup.addListener(connectBridge);
+chrome.runtime.onInstalled.addListener(connectBridge);
+chrome.alarms.create("reconnect-bridge", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener(connectBridge);
+
+connectBridge();

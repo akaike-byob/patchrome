@@ -74,6 +74,9 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
       return args.handoff === true;
     // An export carries a login to another machine once; a replayed flow has no use for it.
     case "state-export":
+    // A tab the person opened has another Chrome tab id on every run.
+    case "adopt":
+    case "release":
     case "tabs":
     case "snapshot":
     case "watch":

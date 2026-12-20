@@ -1,3 +1,5 @@
+import { installExtension, openChromeExtensionsPage, readExtensionStatus, updateExtension } from "./extension-setup.ts";
+import { defaultProfileFrom, saveDefaultProfile, userConfigPathFrom } from "./user-config.ts";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
@@ -40,6 +42,9 @@ values print inline up to 2 KB and go to a file past that; --inline or --out <fi
 tabs and navigation
   open [url] [--wait load|domcontentloaded|networkidle] [--isolated]
   tabs [--all]
+  tabs --open | --shared                         personal profile: your own Chrome's tabs, by Chrome tab id
+  adopt <chrome-tab-id>                           personal profile: take one of your own tabs into this session
+  release [tab]                                   hand an adopted tab back; it stays open
   switch <tab>
   close [tab]
   goto <url> [--wait ...]
@@ -106,8 +111,12 @@ debug profile only
   devtools-url
 
 lifecycle
-  profile create <name> --mode stealth|debug
+  profile create <name> --mode stealth|debug|personal
   profile list
+  extension install        set up the extension that lets --profile personal drive your own Chrome
+  extension update         copy this patchrome's extension and reload it in Chrome
+  extension status
+  config set default-profile <name> | config unset default-profile
   session
   session label <text>
   session close [session|pattern]
@@ -148,6 +157,11 @@ export type LocalAction =
   | { kind: "audit"; count: number; isJson: boolean }
   | { kind: "create-profile"; profile: string; mode: string; isJson: boolean }
   | { kind: "list-profiles"; isJson: boolean }
+  | { kind: "install-extension"; isJson: boolean }
+  // Undefined puts the default back to stealth.
+  | { kind: "save-default-profile"; profile: string | undefined; isJson: boolean }
+  | { kind: "extension-status"; isJson: boolean }
+  | { kind: "update-extension"; isJson: boolean }
   | { kind: "pause"; pauseMs: number; isJson: boolean }
   | { kind: "completions"; shell: "zsh" }
   | {
@@ -173,7 +187,7 @@ export function parseCli(
     options: cliOptions,
   });
 
-  const profile = values.profile ?? env.PATCHROME_PROFILE ?? "stealth";
+  const profile = values.profile ?? env.PATCHROME_PROFILE ?? defaultProfileFrom(env) ?? "stealth";
   if (!isValidName(profile))
     throw new CommandError("bad_args", `invalid profile name ${profile}`, "use letters, digits, dot, dash, underscore");
   const [verb, ...rest] = positionals;
@@ -240,7 +254,18 @@ export function parseCli(
     case "tabs":
       refuseExtra(0);
       command = "tabs";
-      args = { all: values.all };
+      if (values.open && values.shared) throw new CommandError("bad_args", "tabs takes --open or --shared, not both");
+      args = { all: values.all, open: values.open, shared: values.shared };
+      break;
+    case "adopt":
+      refuseExtra(1);
+      command = "adopt";
+      args = { tab: need(0, "chrome-tab-id") };
+      break;
+    case "release":
+      refuseExtra(1);
+      command = "release";
+      args = { tab: rest[0] };
       break;
     case "switch":
       refuseExtra(1);
@@ -568,6 +593,37 @@ export function parseCli(
       refuseExtra(0);
       command = "devtools-url";
       break;
+    case "config": {
+      refuseExtra(3);
+      const action = need(0, "set|unset");
+      const configUsage = "config set default-profile <name>, config unset default-profile";
+      if ((action !== "set" && action !== "unset") || need(1, "default-profile") !== "default-profile")
+        throw new CommandError("bad_args", `config ${rest.join(" ")} is not a command`, configUsage);
+      if (action === "unset") {
+        refuseExtra(2);
+        return { kind: "save-default-profile", profile: undefined, isJson: values.json };
+      }
+      const name = need(2, "name");
+      if (!isValidName(name))
+        throw new CommandError(
+          "bad_args",
+          `invalid profile name ${name}`,
+          "use letters, digits, dot, dash, underscore",
+        );
+      return { kind: "save-default-profile", profile: name, isJson: values.json };
+    }
+    case "extension": {
+      refuseExtra(1);
+      const action = need(0, "install|update|status");
+      if (action === "install") return { kind: "install-extension", isJson: values.json };
+      if (action === "update") return { kind: "update-extension", isJson: values.json };
+      if (action === "status") return { kind: "extension-status", isJson: values.json };
+      throw new CommandError(
+        "bad_args",
+        `extension ${action} is not a command`,
+        "extension install, extension update, extension status",
+      );
+    }
     case "profile": {
       refuseExtra(2);
       const action = need(0, "create|list");
@@ -579,7 +635,7 @@ export function parseCli(
         throw new CommandError(
           "bad_args",
           `profile ${action} is not a command`,
-          "profile create <name> --mode stealth|debug, profile list",
+          `profile create <name> --mode ${profileModes.join("|")}, profile list`,
         );
       const name = need(1, "name");
       if (!isValidName(name))
@@ -715,6 +771,68 @@ export async function localActionData(
         lines: profiles.length === 0 ? ["no profiles yet"] : profiles.map(({ profile, mode }) => `${profile} ${mode}`),
         fields: { profiles },
       };
+    }
+    case "save-default-profile": {
+      await saveDefaultProfile(action.profile);
+      const line =
+        action.profile === undefined
+          ? "default profile is stealth again"
+          : `default profile is ${action.profile}; --profile and $PATCHROME_PROFILE still override it`;
+      return { lines: [line], fields: { defaultProfile: action.profile ?? "stealth", path: userConfigPathFrom() } };
+    }
+    case "install-extension": {
+      const install = await installExtension();
+      // A person at a terminal gets the page opened for them; a script or an agent only gets the steps.
+      const { isPathCopied } = process.stdout.isTTY
+        ? await openChromeExtensionsPage(install.extensionDir)
+        : { isPathCopied: false };
+      return {
+        lines: [
+          `extension ${install.extensionVersion} is in ${install.extensionDir}`,
+          `bridge registered with Chrome in ${install.hostManifestPath}`,
+          "in chrome://extensions: turn on Developer mode, click Load unpacked, pick that folder",
+          ...(isPathCopied
+            ? ["the folder path is on the clipboard: in the file dialog press Cmd+Shift+G, paste, Enter"]
+            : []),
+          "then run `patchrome extension status`; after a patchrome upgrade run `patchrome extension update`",
+        ],
+        fields: { ...install, isPathCopied },
+      };
+    }
+    case "update-extension": {
+      const update = await updateExtension();
+      const lines = update.isReloaded
+        ? [
+            `extension ${update.extensionVersion} is running`,
+            "the reload closed patchrome's tabs and handed yours back; the next command starts the daemon again",
+          ]
+        : update.runningVersion === undefined
+          ? [
+              `extension ${update.extensionVersion} is in ${update.extensionDir}`,
+              "Chrome is not running with the extension on; it loads these files at its next start",
+              "never loaded it? run `patchrome extension install`",
+            ]
+          : [
+              `extension ${update.extensionVersion} is in ${update.extensionDir}, but Chrome still runs ${update.runningVersion}`,
+              `click Reload on the patchrome card in chrome://extensions; if the card points at another folder, remove it and load ${update.extensionDir}`,
+            ];
+      return { lines, fields: { ...update } };
+    }
+    case "extension-status": {
+      const status = await readExtensionStatus();
+      const lines = !status.isInstalled
+        ? ["not installed: run `patchrome extension install`"]
+        : [
+            status.runningVersion === undefined
+              ? `not connected: start Chrome, and load ${status.extensionDir} in chrome://extensions if patchrome is not listed there`
+              : `connected: Chrome runs extension ${status.runningVersion}`,
+            `installed: extension ${status.installedVersion ?? "unknown"} in ${status.extensionDir}`,
+            ...(status.installedVersion === status.packagedVersion &&
+            (status.runningVersion === undefined || status.runningVersion === status.installedVersion)
+              ? []
+              : [`this patchrome ships extension ${status.packagedVersion}: run \`patchrome extension update\``]),
+          ];
+      return { lines, fields: { ...status } };
     }
     case "pause":
       await sleep(action.pauseMs);
@@ -870,6 +988,10 @@ async function main(argv: string[]): Promise<number> {
         case "audit":
         case "create-profile":
         case "list-profiles":
+        case "install-extension":
+        case "update-extension":
+        case "save-default-profile":
+        case "extension-status":
         case "pause":
         case "history":
           return print({ id: 0, ok: true, data: await localActionData(parsed) }, parsed.isJson);

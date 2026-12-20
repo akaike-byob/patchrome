@@ -9,10 +9,12 @@ export const errorCodes = [
   "timeout",
   "navigation_failed",
   "unsupported_in_stealth",
+  "unsupported_in_personal",
   "daemon_unreachable",
   "daemon_outdated",
   "bad_args",
   "copy_denied",
+  "adopt_denied",
   "no_display",
   "setup_required",
   "proxy_auth_failed",
@@ -25,6 +27,8 @@ export const commandNames = [
   "tabs",
   "switch",
   "close",
+  "adopt",
+  "release",
   "goto",
   "reload",
   "snapshot",
@@ -144,9 +148,11 @@ export function exitCodeFor(code: ErrorCode): number {
     case "timeout":
     case "navigation_failed":
     case "unsupported_in_stealth":
+    case "unsupported_in_personal":
     case "daemon_unreachable":
     case "daemon_outdated":
     case "copy_denied":
+    case "adopt_denied":
     case "no_display":
     case "setup_required":
     case "proxy_auth_failed":

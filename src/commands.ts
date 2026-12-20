@@ -116,11 +116,14 @@ export interface CommandCall {
   disconnected: AbortSignal;
 }
 
+const adoptAnswerMarginMs = 2000;
+
 // Each open tab keeps a renderer process alive. Past this many, `open` reminds the agent to reuse or close tabs.
 const crowdedSessionTabCount = 6;
 
 export async function runCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
   const { session, args, timeoutMs } = call;
+  requireAvailableInMode(ctx, call.command, args);
   switch (call.command) {
     case "open": {
       const browserContextId = await browserContextForOpen(ctx, session, args.isolated === true);
@@ -149,6 +152,25 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       };
     }
     case "tabs": {
+      if (args.open === true || args.shared === true) {
+        const scope = args.open === true ? "open" : "shared";
+        requirePersonalProfile(ctx, `tabs --${scope}`);
+        const personTabs = await ctx.engine.listPersonTabs(scope);
+        const emptyLine =
+          scope === "open"
+            ? "no open web page in your Chrome"
+            : "no shared tab; click the patchrome icon on a tab, then Share this tab";
+        return {
+          lines:
+            personTabs.length === 0
+              ? [emptyLine]
+              : personTabs.map(
+                  (tab) =>
+                    `${tab.tabId}${tab.isShared ? " [shared]" : ""}${tab.isAdopted ? " [adopted]" : ""} ${tab.url} ${tab.title}`,
+                ),
+          fields: { tabs: personTabs },
+        };
+      }
       const tabs = args.all === true ? ctx.registry.allTabs() : ctx.registry.tabsOf(session);
       const lines =
         tabs.length === 0
@@ -168,7 +190,45 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const tab =
         tabId === undefined ? ctx.registry.currentTabEvenWithDialog(session) : ctx.registry.ownedTab(session, tabId);
       await ctx.engine.closePage(tab.page);
-      return { lines: [`closed ${tab.id}`], fields: { tab: tab.id } };
+      return {
+        lines: [tab.isPersonOwned ? `released ${tab.id}; the tab stays open in your Chrome` : `closed ${tab.id}`],
+        fields: { tab: tab.id },
+      };
+    }
+    case "adopt": {
+      requirePersonalProfile(ctx, "adopt");
+      const chromeTabId = Number(requiredString(args, "tab"));
+      if (!Number.isInteger(chromeTabId)) {
+        throw new CommandError(
+          "bad_args",
+          `adopt takes a Chrome tab id, got ${requiredString(args, "tab")}`,
+          "run `patchrome tabs --open` and use the number at the start of a line",
+        );
+      }
+      // Chrome's question closes itself before this command times out, so no tab is attached after the fact.
+      const page = await ctx.engine.adoptPersonTab(
+        chromeTabId,
+        session,
+        Math.max(timeoutMs - adoptAnswerMarginMs, 1000),
+      );
+      const tab = ctx.registry.adoptPage(session, page, true);
+      tab.isPersonOwned = true;
+      await ctx.consoleCaptureReady(tab);
+      return describeTab(tab, `adopted ${tab.id}, your own tab; \`patchrome release\` hands it back`);
+    }
+    case "release": {
+      const tabId = optionalString(args, "tab");
+      const tab =
+        tabId === undefined ? ctx.registry.currentTabEvenWithDialog(session) : ctx.registry.ownedTab(session, tabId);
+      if (!tab.isPersonOwned) {
+        throw new CommandError(
+          "bad_args",
+          `${tab.id} was opened by patchrome, not by you`,
+          `run \`patchrome close ${tab.id}\``,
+        );
+      }
+      await ctx.engine.closePage(tab.page);
+      return { lines: [`released ${tab.id}; the tab stays open in your Chrome`], fields: { tab: tab.id } };
     }
     case "goto": {
       const tab = ctx.registry.currentTab(session);
@@ -580,9 +640,9 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "cookies": {
       const domain = optionalString(args, "domain")?.replace(/^\./, "");
-      const cookies = (await ctx.engine.cookies(undefined, ctx.registry.browserContextOf(session))).filter(
-        (cookie) => domain === undefined || cookieMatchesDomain(cookie, domain),
-      );
+      const cookies = (
+        await ctx.engine.cookies(cookieUrlsFor(ctx, session), ctx.registry.browserContextOf(session))
+      ).filter((cookie) => domain === undefined || cookieMatchesDomain(cookie, domain));
       const lines = cookies.map(
         (cookie) =>
           `${cookie.domain} ${cookie.path} ${cookie.name}${cookie.expires > 0 ? ` expires ${new Date(cookie.expires * 1000).toISOString()}` : " session"}`,
@@ -1526,10 +1586,80 @@ async function reopenSavedTabs(
   return { restored, dropped };
 }
 
+// A personal profile is the person's own Chrome: its cookie jar holds every login they have, and its network
+// settings are theirs. Commands that copy logins in or out, or reroute traffic, are refused before they start.
+const commandsRefusedInPersonal: ReadonlySet<CommandName> = new Set<CommandName>([
+  "login",
+  "state-save",
+  "state-load",
+  "state-export",
+  "state-import",
+  "proxy-add",
+  "proxy-remove",
+  "proxy-rule-add",
+  "proxy-rule-remove",
+  "proxy-test",
+]);
+
+function requireAvailableInMode(ctx: CommandContext, command: CommandName, args: CommandArgs): void {
+  switch (ctx.mode) {
+    case "stealth":
+    case "debug":
+      return;
+    case "personal":
+      if (commandsRefusedInPersonal.has(command)) {
+        throw new CommandError(
+          "unsupported_in_personal",
+          `${command.replace("-", " ")} is not available in personal profile ${ctx.profile}: it would read or change your own Chrome's logins or network settings`,
+          "run it with --profile stealth",
+        );
+      }
+      if (command === "open" && args.isolated === true) {
+        throw new CommandError(
+          "unsupported_in_personal",
+          `open --isolated is not available in personal profile ${ctx.profile}: the extension cannot create a second cookie jar in your Chrome`,
+          "run it with --profile stealth",
+        );
+      }
+      return;
+  }
+}
+
+function requirePersonalProfile(ctx: CommandContext, command: string): void {
+  switch (ctx.mode) {
+    case "personal":
+      return;
+    case "stealth":
+    case "debug":
+      throw new CommandError(
+        "bad_args",
+        `${command} reaches your own Chrome's tabs; profile ${ctx.profile} is ${ctx.mode}`,
+        "run it with --profile personal, after `patchrome extension install`",
+      );
+  }
+}
+
+// A personal profile's jar holds every login the person has, so a session sees only its current page's cookies.
+function cookieUrlsFor(ctx: CommandContext, session: string): string[] | undefined {
+  switch (ctx.mode) {
+    case "stealth":
+    case "debug":
+      return undefined;
+    case "personal":
+      return [ctx.registry.currentTab(session).page.url()];
+  }
+}
+
 function requireDebugProfile(ctx: CommandContext, command: string): void {
   switch (ctx.mode) {
     case "debug":
       return;
+    case "personal":
+      throw new CommandError(
+        "unsupported_in_personal",
+        `${command} needs a debug profile; profile ${ctx.profile} is personal`,
+        `run it with --profile debug; a personal profile keeps Runtime and Tracing off in your own Chrome`,
+      );
     case "stealth":
       throw new CommandError(
         "unsupported_in_stealth",

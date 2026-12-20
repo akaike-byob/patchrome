@@ -60,6 +60,10 @@ export class CommandRunner {
           case "audit":
           case "create-profile":
           case "list-profiles":
+          case "install-extension":
+          case "update-extension":
+          case "save-default-profile":
+          case "extension-status":
           case "pause":
           case "history":
             return { ok: true, data: (await localActionData(parsed)).fields };
