@@ -8,3 +8,11 @@ useDefault = true
 description = "Invented proxy credentials in test/integration/proxy.test.ts"
 regexTarget = "secret"
 regexes = ['''^alice-secret-4711$''', '''^carol-wrong-0815$''', '''^carol-right$''', '''^bob-secret$''']
+
+# A Chrome extension manifest's `key` is the public half of a key pair. It has to be in the manifest: it gives
+# the patchrome extension the fixed id that the native messaging host manifest names. The private half is not
+# in the repo.
+[[allowlists]]
+description = "Public key that fixes the patchrome extension id"
+regexTarget = "secret"
+regexes = ['''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw6yMqGjTRZ\+tLxcIwAVQekBP2dGcVqz65VoTGSMt4oLlXCF9iVphUWxhCpyHoC5CWT/MSEd1mT\+MpDV5z/NWcqdJ6sTMfGo60qNqGqeauwgfNqafNktBXjkXtu5ShzYFbVdWtoDxZ0uiCldTSZe3LNpmzZ\+w6mQiM7gfPEBjwIMrOxMlPIN1yc\+ljyD6JownphxIqebV6Dq495Ry5cG8GorctvWdwzngp6\+nV9BLwokyu6v\+thlQKG/X/sOF5VdidygXaS8hi0qeLB3M8rPaHWsica51p5BPEPz3jUIpVYcIfnaiCyhIPMAi1REGtuWG6JaunOd32CCo0jbiNKDj0wIDAQAB$''']
