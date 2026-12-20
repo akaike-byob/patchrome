@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Cookie, Locator, Page } from "patchright";
+import type { Cookie, Dialog, Locator, Page } from "patchright";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -69,7 +69,7 @@ import { parseRef, refsIn } from "./refs.ts";
 import type { RouteRule, RouteTable } from "./routes.ts";
 import { z } from "zod";
 import { parseJsonInput } from "./validate.ts";
-import type { SavedSession, SessionRegistry, Tab } from "./sessions.ts";
+import { describeDialog, dialogOpenError, type SavedSession, type SessionRegistry, type Tab } from "./sessions.ts";
 import { clickPoint, describeTarget, elementLocator, parseTarget, typeLikeAPerson, type Target } from "./targets.ts";
 import { describeWaitCondition, parseWaitCondition, waitForCondition } from "./wait.ts";
 
@@ -130,7 +130,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const url = optionalString(args, "url");
       if (url !== undefined) {
         try {
-          await navigate(page, url, waitStateArg(args), timeoutMs, ctx.proxy);
+          await navigate(tab, url, waitStateArg(args), timeoutMs, ctx.proxy);
         } catch (err) {
           // A failed open leaves no blank tab behind, so retries do not pile up orphans.
           await ctx.engine.closePage(page).catch(() => {});
@@ -165,19 +165,20 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "close": {
       const tabId = optionalString(args, "tab");
-      const tab = tabId === undefined ? ctx.registry.currentTab(session) : ctx.registry.ownedTab(session, tabId);
+      const tab =
+        tabId === undefined ? ctx.registry.currentTabEvenWithDialog(session) : ctx.registry.ownedTab(session, tabId);
       await ctx.engine.closePage(tab.page);
       return { lines: [`closed ${tab.id}`], fields: { tab: tab.id } };
     }
     case "goto": {
       const tab = ctx.registry.currentTab(session);
-      await navigate(tab.page, requiredString(args, "url"), waitStateArg(args), timeoutMs, ctx.proxy);
+      await navigate(tab, requiredString(args, "url"), waitStateArg(args), timeoutMs, ctx.proxy);
       return describeTab(tab, `navigated ${tab.id}`);
     }
     case "reload": {
       const tab = ctx.registry.currentTab(session);
       try {
-        await tab.page.reload({ waitUntil: waitStateArg(args), timeout: timeoutMs });
+        await untilDialogOpens(tab, tab.page.reload({ waitUntil: waitStateArg(args), timeout: timeoutMs }));
       } catch (err) {
         throw translateError(err, "navigation_failed");
       }
@@ -201,10 +202,10 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const tab = ctx.registry.currentTab(session);
       const target = parseTarget(args, { allowsPoint: true });
       if (target.kind === "point") {
-        await guardTab(tab, () => clickPoint(tab.page, target.x, target.y));
+        await actOnTab(tab, () => clickPoint(tab.page, target.x, target.y));
       } else {
         const locator = targetLocator(tab, target);
-        await guardTab(tab, () =>
+        await actOnTab(tab, () =>
           locator.click({ timeout: timeoutMs }).catch((err: unknown) => explainActionTimeout(err, locator, target)),
         );
       }
@@ -215,19 +216,24 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const target = parseTarget(args, { allowsPoint: false });
       if (target.kind === "point") throw new CommandError("bad_args", "fill needs a ref or a locator");
       const locator = targetLocator(tab, target);
-      await guardTab(tab, () =>
+      await actOnTab(tab, () =>
         locator
           .fill(requiredString(args, "fillText"), { timeout: timeoutMs })
           .catch((err: unknown) => explainActionTimeout(err, locator, target)),
       );
-      const isSecretText = await locator
-        .evaluate(
-          (element) => element instanceof HTMLInputElement && element.type === "password",
-          undefined,
-          { timeout: timeoutMs },
-          true,
-        )
-        .catch(() => false);
+      const fieldType = await untilDialogOpens(
+        tab,
+        locator
+          .evaluate(
+            (element) => (element instanceof HTMLInputElement ? element.type : undefined),
+            undefined,
+            { timeout: timeoutMs },
+            true,
+          )
+          .catch(() => undefined),
+      );
+      // A field a dialog keeps from being read counts as secret: an unrecorded text is safer than a leaked password.
+      const isSecretText = fieldType.isDialogOpen || fieldType.settled === "password";
       return {
         ...(await describeTab(tab, `filled ${describeTarget(target)}`)),
         replay: { ...refReplay(tab, target), isSecretText },
@@ -244,7 +250,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
           true,
         )
         .catch(() => false);
-      await guardTab(tab, () => typeLikeAPerson(tab.page, text));
+      await actOnTab(tab, () => typeLikeAPerson(tab.page, text));
       return { ...(await describeTab(tab, `typed ${text.length} characters`)), replay: { isSecretText } };
     }
     case "challenge": {
@@ -263,8 +269,35 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "press": {
       const tab = ctx.registry.currentTab(session);
-      await guardTab(tab, () => tab.page.keyboard.press(requiredString(args, "key")));
+      await actOnTab(tab, () => tab.page.keyboard.press(requiredString(args, "key")));
       return describeTab(tab, `pressed ${args.key}`);
+    }
+    case "dialog": {
+      const tab = ctx.registry.currentTabEvenWithDialog(session);
+      const answer = dialogAnswerArg(args);
+      const promptText = optionalString(args, "promptText");
+      const dialog = tab.openDialog;
+      if (dialog === undefined)
+        throw new CommandError(
+          "bad_args",
+          `${tab.id} shows no dialog`,
+          "the command that opens a dialog prints a `dialog:` line; answer only then",
+        );
+      if (promptText !== undefined && (answer === "dismiss" || dialog.type() !== "prompt"))
+        throw new CommandError(
+          "bad_args",
+          `only \`dialog accept\` on a prompt takes text; ${tab.id} shows ${describeDialog(dialog)}`,
+        );
+      const answered = `${answer === "accept" ? "accepted" : "dismissed"} ${describeDialog(dialog)}`;
+      try {
+        // The page may open its next dialog as soon as this one closes, so the answer races that too.
+        tab.openDialog = undefined;
+        await untilDialogOpens(tab, answer === "accept" ? dialog.accept(promptText) : dialog.dismiss());
+      } catch {
+        // A person watching the browser can answer first; Chrome then has no dialog left to close.
+        return describeTab(tab, `${describeDialog(dialog)} was already closed`);
+      }
+      return describeTab(tab, answered);
     }
     case "screenshot": {
       const tab = ctx.registry.currentTab(session);
@@ -511,7 +544,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const tab = ctx.registry.adoptPage(session, page, true);
       await ctx.consoleCaptureReady(tab);
       try {
-        await navigate(page, url, "domcontentloaded", timeoutMs, ctx.proxy);
+        await navigate(tab, url, "domcontentloaded", timeoutMs, ctx.proxy);
       } catch (err) {
         await ctx.engine.closePage(page).catch(() => {});
         throw err;
@@ -1481,7 +1514,7 @@ async function reopenSavedTabs(
       continue;
     }
     try {
-      await navigate(page, url, "domcontentloaded", timeoutMs);
+      await navigate(tab, url, "domcontentloaded", timeoutMs);
       restored.push(id);
     } catch {
       await ctx.engine.closePage(page).catch(() => {});
@@ -1772,7 +1805,7 @@ function refLocator(tab: Tab, refInput: string): Locator {
 }
 
 async function navigate(
-  page: Page,
+  tab: Tab,
   url: string,
   waitUntil: WaitState,
   timeoutMs: number,
@@ -1780,7 +1813,8 @@ async function navigate(
 ): Promise<void> {
   const startedAtMs = Date.now();
   try {
-    await page.goto(url, { waitUntil, timeout: timeoutMs });
+    // A page that opens a dialog while it loads never reaches its load event; the caller reports the dialog.
+    await untilDialogOpens(tab, tab.page.goto(url, { waitUntil, timeout: timeoutMs }));
   } catch (err) {
     const translated = translateError(err, "navigation_failed");
     throw (await proxy?.explainNavigationFailure(url, translated.message, startedAtMs)) ?? translated;
@@ -1795,25 +1829,102 @@ async function explainActionTimeout(err: unknown, locator: Locator, target: Targ
     if ((await locator.count()) === 0) return "matches no element on the page";
     if (!(await locator.isVisible())) return "matches an element that is not visible";
     if (!(await locator.isEnabled())) return "matches a disabled element";
-    return "matches a visible element, but another element covers it or it keeps moving";
+    const cover = await locator
+      .evaluate(describeCoverInPage, undefined, { timeout: 2_000 }, true)
+      .catch(() => undefined);
+    return cover === undefined
+      ? "matches a visible element, but another element covers it or it keeps moving"
+      : `is covered by ${cover}`;
   })().catch(() => undefined);
   if (state === undefined) throw err;
   throw new CommandError(
     "timeout",
     `${describeTarget(target)} ${state}`,
-    "run `patchrome snapshot` to see what the page shows now, then act on a ref from it",
+    state.startsWith("is covered by")
+      ? "close what covers it first, such as a cookie banner or a modal: run `patchrome snapshot` and click its button"
+      : "run `patchrome snapshot` to see what the page shows now, then act on a ref from it",
   );
 }
 
-// Playwright errors become the closed error set; anything unrecognised surfaces as the fallback code.
-async function guardTab<T>(tab: Tab, action: () => Promise<T>): Promise<T> {
+// Runs inside the page, so it can only use what it is passed. Names the element that takes a click aimed at
+// the target's centre, or nothing when the target itself would take it.
+function describeCoverInPage(target: Element): string | undefined {
+  const hostOf = (node: Node) => (node instanceof ShadowRoot ? node.host : null);
+  const box = target.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  if (top === null || target.contains(top)) return undefined;
+  // elementFromPoint stops at a shadow host, and a click on the target's own container still reaches it.
+  for (let above: Node | null = target; above !== null; above = above.parentNode ?? hostOf(above))
+    if (above === top) return undefined;
+  // The element under the point is often a bare wrapper; its nearest labelled or identified ancestor says more.
+  const isTelling = (element: Element) =>
+    element.id !== "" ||
+    element.hasAttribute("role") ||
+    element.hasAttribute("aria-label") ||
+    element.localName === "dialog";
+  let cover = top;
+  for (let outer: Element | null = top; outer !== null && outer !== document.body; outer = outer.parentElement)
+    if (isTelling(outer)) {
+      cover = outer;
+      break;
+    }
+  const attributes = [
+    cover.id === "" ? "" : ` id="${cover.id}"`,
+    ...["role", "aria-label"].map((name) => {
+      const value = cover.getAttribute(name);
+      return value === null ? "" : ` ${name}="${value}"`;
+    }),
+  ].join("");
+  // innerText keeps the gaps between a banner's sentence and its buttons; textContent runs them together.
+  const text = (cover instanceof HTMLElement ? cover.innerText : (cover.textContent ?? "")).replace(/\s+/g, " ").trim();
+  const shownText = text === "" ? "" : ` "${text.length > 60 ? `${text.slice(0, 60)}...` : text}"`;
+  return `<${cover.localName}${attributes}>${shownText}`;
+}
+
+// Settles with the promise, or as soon as a dialog shows on the tab: a page with a dialog open answers
+// nothing, so the promise would otherwise hang until its timeout.
+async function untilDialogOpens<T>(
+  tab: Tab,
+  pending: Promise<T>,
+): Promise<{ isDialogOpen: false; settled: T } | { isDialogOpen: true; dialog: Dialog }> {
+  // The pending call settles after the dialog is answered, with nobody left to hear a rejection.
+  pending.catch(() => {});
+  if (tab.openDialog !== undefined) return { isDialogOpen: true, dialog: tab.openDialog };
+  let stopListening = () => {};
+  const opened = new Promise<{ isDialogOpen: true; dialog: Dialog }>((resolve) => {
+    stopListening = tab.onDialogOpened((dialog) => resolve({ isDialogOpen: true, dialog }));
+  });
   try {
-    return await action();
-  } catch (err) {
-    if (tab.isClosed)
-      throw new CommandError("tab_gone", `tab ${tab.id} closed during the command`, "run `patchrome open <url>`");
-    throw translateError(err, "bad_args");
+    return await Promise.race([pending.then((settled) => ({ isDialogOpen: false as const, settled })), opened]);
+  } finally {
+    stopListening();
   }
+}
+
+// An action that opens a dialog has done its work, so it succeeds and describeTab reports the dialog. The
+// exit code stays 0, which keeps the step in the session history and a replayed script running.
+async function actOnTab(tab: Tab, action: () => Promise<unknown>): Promise<void> {
+  try {
+    await untilDialogOpens(tab, action());
+  } catch (err) {
+    throw tabError(tab, err);
+  }
+}
+
+// A read has no value to give once a dialog pauses the page, so it fails with dialog_open.
+async function guardTab<T>(tab: Tab, action: () => Promise<T>): Promise<T> {
+  const outcome = await untilDialogOpens(tab, action()).catch((err: unknown) => {
+    throw tabError(tab, err);
+  });
+  if (outcome.isDialogOpen) throw dialogOpenError(tab, outcome.dialog);
+  return outcome.settled;
+}
+
+// Playwright errors become the closed error set; anything unrecognised surfaces as the fallback code.
+function tabError(tab: Tab, err: unknown): CommandError {
+  if (tab.isClosed)
+    return new CommandError("tab_gone", `tab ${tab.id} closed during the command`, "run `patchrome open <url>`");
+  return translateError(err, "bad_args");
 }
 
 function translateError(err: unknown, fallback: "navigation_failed" | "bad_args"): CommandError {
@@ -1828,8 +1939,28 @@ function translateError(err: unknown, fallback: "navigation_failed" | "bad_args"
 
 async function describeTab(tab: Tab, action: string): Promise<CommandData> {
   const url = tab.page.url();
-  const title = await tab.page.title().catch(() => "");
-  return { lines: [action, `url: ${url}`, `title: ${title}`], fields: { tab: tab.id, url, title } };
+  const titleRead = await untilDialogOpens(
+    tab,
+    tab.page.title().catch(() => ""),
+  );
+  const dialog = tab.openDialog;
+  if (!titleRead.isDialogOpen || dialog === undefined) {
+    const title = titleRead.isDialogOpen ? "" : titleRead.settled;
+    return { lines: [action, `url: ${url}`, `title: ${title}`], fields: { tab: tab.id, url, title } };
+  }
+  return {
+    lines: [
+      action,
+      `url: ${url}`,
+      `dialog: ${describeDialog(dialog)}`,
+      "note: the page is paused until you answer: `patchrome dialog accept` or `patchrome dialog dismiss`",
+    ],
+    fields: {
+      tab: tab.id,
+      url,
+      dialog: { type: dialog.type(), message: dialog.message(), defaultValue: dialog.defaultValue() },
+    },
+  };
 }
 
 interface Payload {
@@ -1897,6 +2028,16 @@ function requiredString(args: CommandArgs, name: string): string {
 function optionalString(args: CommandArgs, name: string): string | undefined {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
+}
+
+const dialogAnswers = ["accept", "dismiss"] as const;
+type DialogAnswer = (typeof dialogAnswers)[number];
+
+function dialogAnswerArg(args: CommandArgs): DialogAnswer {
+  const answer = dialogAnswers.find((known) => known === args.answer);
+  if (answer === undefined)
+    throw new CommandError("bad_args", `answer must be one of ${dialogAnswers.join(", ")}, got ${String(args.answer)}`);
+  return answer;
 }
 
 function waitStateArg(args: CommandArgs): WaitState {

@@ -63,6 +63,7 @@ acting
   fill <ref> <text> | fill <element> <text>
   type <text>
   press <key>
+  dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
   challenge [--handoff]
 
 network
@@ -325,6 +326,11 @@ export function parseCli(
       refuseExtra(1);
       command = "type";
       args = { text: need(0, "text") };
+      break;
+    case "dialog":
+      refuseExtra(2);
+      command = "dialog";
+      args = { answer: need(0, "accept|dismiss"), promptText: rest[1] };
       break;
     case "challenge":
       refuseExtra(0);

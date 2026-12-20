@@ -64,11 +64,12 @@ first, `--frame <iframe-css>` looks inside that iframe.
 
 | Command | Does |
 |---|---|
-| `click <ref> \| <element>` | click; gives up after 10 s and says if the target is missing, hidden, disabled or covered |
+| `click <ref> \| <element>` | click; gives up after 10 s and says if the target is missing, hidden, disabled or covered, and names what covers it |
 | `click --at <x>,<y>` | trusted click at viewport pixels read off a screenshot |
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
+| `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
 | `challenge [--handoff]` | CAPTCHA state (`none`, `pending`, `solved`); `--handoff` raises the tab for the user |
 
 ## Waiting and watching

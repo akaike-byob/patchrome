@@ -1,4 +1,4 @@
-import type { Page } from "patchright";
+import type { Dialog, Page } from "patchright";
 import { CommandError } from "./protocol.ts";
 import { SnapshotGenerations } from "./refs.ts";
 
@@ -8,6 +8,11 @@ export interface Tab {
   page: Page;
   generations: SnapshotGenerations;
   isClosed: boolean;
+  // An alert, confirm or prompt nobody has answered yet. The page runs no script and answers no command
+  // while it shows.
+  openDialog: Dialog | undefined;
+  // Calls the listener when a dialog opens on this tab; the returned function stops the calls.
+  onDialogOpened: (listener: (dialog: Dialog) => void) => () => void;
 }
 
 interface Session {
@@ -65,12 +70,18 @@ export class SessionRegistry {
     const session = this.#sessionFor(sessionName);
     const restoredNumber = restoredTabId === undefined ? undefined : Number(restoredTabId.slice(1));
     if (restoredNumber !== undefined) this.#nextTabNumber = Math.max(this.#nextTabNumber, restoredNumber + 1);
+    const dialogListeners = new Set<(dialog: Dialog) => void>();
     const tab: Tab = {
       id: restoredTabId ?? `t${this.#nextTabNumber++}`,
       session: sessionName,
       page: page as Page,
       generations: new SnapshotGenerations(),
       isClosed: false,
+      openDialog: undefined,
+      onDialogOpened: (listener) => {
+        dialogListeners.add(listener);
+        return () => dialogListeners.delete(listener);
+      },
     };
     this.#tabs.set(tab.id, tab);
     session.tabIds.add(tab.id);
@@ -85,9 +96,22 @@ export class SessionRegistry {
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
       tab.generations.recordNavigation();
+      // A dialog dies with the document that opened it.
+      tab.openDialog = undefined;
       const origin = originOf(page.url());
       if (origin !== undefined) session.origins.add(origin);
       this.#onChanged();
+    });
+    // Playwright dismisses a dialog nobody listens for, so a confirm would always answer Cancel and the
+    // agent would never see it. Holding it open lets `dialog accept|dismiss` answer it.
+    page.on("dialog", (dialog) => {
+      // "Leave site?" would block every goto away from a page with unsaved input.
+      if (dialog.type() === "beforeunload") {
+        void dialog.accept().catch(() => {});
+        return;
+      }
+      tab.openDialog = dialog;
+      for (const listener of dialogListeners) listener(dialog);
     });
     // A popup belongs to the session whose page opened it, and does not become current by itself.
     page.on("popup", (popup) => {
@@ -99,7 +123,15 @@ export class SessionRegistry {
     return tab;
   }
 
+  // The tab a command reads or acts on. A tab with a dialog showing answers nothing, so it is refused here.
   currentTab(sessionName: string): Tab {
+    const tab = this.currentTabEvenWithDialog(sessionName);
+    if (tab.openDialog !== undefined) throw dialogOpenError(tab, tab.openDialog);
+    return tab;
+  }
+
+  // For the commands that still work on a paused page: answering the dialog and closing the tab.
+  currentTabEvenWithDialog(sessionName: string): Tab {
     const session = this.#sessions.get(sessionName);
     const tabId = session?.currentTabId;
     if (!session || tabId === undefined) {
@@ -225,6 +257,18 @@ export class SessionRegistry {
     const tab = this.#tabs.get(tabId);
     return { id: tabId, session: tab?.session ?? "", url: tab?.page.url() ?? "", isCurrent: tabId === currentTabId };
   }
+}
+
+export function describeDialog(dialog: Dialog): string {
+  return `${dialog.type()} ${JSON.stringify(dialog.message())}`;
+}
+
+export function dialogOpenError(tab: Tab, dialog: Dialog): CommandError {
+  return new CommandError(
+    "dialog_open",
+    `${tab.id} shows a dialog: ${describeDialog(dialog)}`,
+    "answer it with `patchrome dialog accept` or `patchrome dialog dismiss`; the page runs nothing until then",
+  );
 }
 
 function originOf(url: string): string | undefined {
