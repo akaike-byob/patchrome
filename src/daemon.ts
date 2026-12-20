@@ -1,5 +1,5 @@
 import { createHash, X509Certificate } from "node:crypto";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,6 +26,8 @@ import {
   sessionIdleMsFrom,
   isTestHeadlessFrom,
   profilePaths,
+  removeSocketFile,
+  restrictSocketFileToOwner,
   sessionFolderName,
 } from "./paths.ts";
 import { fixProfileMode } from "./profile-mode.ts";
@@ -90,7 +92,7 @@ export async function runDaemon(
   const log = (message: string) => process.stdout.write(`${new Date().toISOString()} ${message}\n`);
 
   await mkdir(paths.chromeProfileDir, { recursive: true });
-  await rm(paths.socketPath, { force: true });
+  await removeSocketFile(paths.socketPath);
   const { mode } = await fixProfileMode(paths, profile, undefined);
   const pruned = await pruneSessionFolders(paths.sessionsDir, Date.now());
   if (pruned.length > 0) log(`pruned ${pruned.length} session folders older than 7 days`);
@@ -256,7 +258,7 @@ export async function runDaemon(
     if (!isListening) return;
     isListening = false;
     server.close();
-    await rm(paths.socketPath, { force: true });
+    await removeSocketFile(paths.socketPath);
     await rm(paths.pidPath, { force: true });
   };
 
@@ -407,7 +409,7 @@ export async function runDaemon(
     server.once("error", reject);
     server.listen(paths.socketPath, () => resolve());
   });
-  await chmod(paths.socketPath, 0o600);
+  await restrictSocketFileToOwner(paths.socketPath);
   await writeFile(paths.pidPath, String(process.pid));
   // The starter's lock is released once the socket answers, so later starters connect instead of spawning.
   await rm(paths.lockDir, { recursive: true, force: true });

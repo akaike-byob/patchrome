@@ -158,6 +158,7 @@ export async function openChromeExtensionsPage(extensionDir: string): Promise<{ 
         .unref();
       return { isPathCopied: false };
     case "wsl":
+    case "windows":
     case "unsupported":
       return { isPathCopied: false };
   }

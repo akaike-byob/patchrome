@@ -33,6 +33,7 @@ import {
 } from "./windows-chrome.ts";
 
 // Where Chrome runs. On WSL it is the Windows Chrome, reached through a relay; see windows-chrome.ts.
+// A patchrome that itself runs on Windows starts Chrome directly, so its Chrome is local.
 export const chromeHosts = ["local", "windows"] as const;
 export type ChromeHost = (typeof chromeHosts)[number];
 
@@ -42,6 +43,7 @@ export function chromeHostFor(platform: HostPlatform): ChromeHost {
       return "windows";
     case "macos":
     case "linux":
+    case "windows":
     case "unsupported":
       return "local";
   }

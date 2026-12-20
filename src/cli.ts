@@ -945,6 +945,39 @@ function helpOrVersion(argv: string[]): string | undefined {
   return undefined;
 }
 
+// The patchrome in WSL runs this on Windows to learn where the Windows daemon keeps its files, and with --start
+// to have a daemon running there. A status request starts one and replaces one older than this build.
+async function answerDaemonEndpoint(argv: string[]): Promise<number> {
+  const profileFlagIndex = argv.indexOf("--profile");
+  const profile = profileFlagIndex === -1 ? "stealth" : argv[profileFlagIndex + 1];
+  try {
+    if (profile === undefined || !isValidName(profile))
+      throw new CommandError("bad_args", `__daemon-endpoint needs a valid --profile, got ${String(profile)}`);
+    if (argv.includes("--start")) {
+      const connection = new DaemonConnection(profile);
+      try {
+        const status = await connection.request({
+          session: "daemon-endpoint",
+          command: "daemon-status",
+          args: {},
+          timeoutMs: 10_000,
+          argv: [],
+          shouldStartDaemon: true,
+        });
+        if (!status.ok) throw new CommandError(status.error.code, status.error.message, status.error.hint);
+      } finally {
+        connection.close();
+      }
+    }
+    process.stdout.write(`${JSON.stringify({ cacheRoot: cacheRoot() })}\n`);
+    return 0;
+  } catch (err) {
+    const error = toCommandError(err);
+    process.stderr.write(`${error.code}: ${error.message}${error.hint ? ` (${error.hint})` : ""}\n`);
+    return 1;
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   if (argv[0] === "__daemon") {
     const profileFlagIndex = argv.indexOf("--profile");
@@ -962,6 +995,7 @@ async function main(argv: string[]): Promise<number> {
     await runDaemon(profile);
     return new Promise(() => {});
   }
+  if (argv[0] === "__daemon-endpoint") return answerDaemonEndpoint(argv);
 
   const answer = helpOrVersion(argv);
   if (answer !== undefined) {

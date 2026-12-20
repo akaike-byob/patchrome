@@ -3,6 +3,7 @@ import { readlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { askWindowsProcessToQuit, endWindowsProcessTree, windowsChromePidOn } from "./windows-processes.ts";
 
 const run = promisify(execFile);
 const quitWaitMs = 5_000;
@@ -12,6 +13,7 @@ const pollMs = 100;
 // died, or is still closing it. Chrome would hand the new launch to that process and exit, which fails the launch.
 // Returns the pid ended, or undefined when no Chrome held the profile.
 export async function endLeftoverChrome(userDataDir: string): Promise<number | undefined> {
+  if (process.platform === "win32") return endLeftoverWindowsChrome(userDataDir);
   const pid = await chromePidHolding(userDataDir);
   if (pid === undefined) return undefined;
   if (!signal(pid, "SIGTERM")) return undefined;
@@ -21,6 +23,23 @@ export async function endLeftoverChrome(userDataDir: string): Promise<number | u
     if (!isRunning(pid)) return pid;
   }
   signal(pid, "SIGKILL");
+  await sleep(pollMs);
+  return pid;
+}
+
+// Chrome on Windows keeps no SingletonLock link, and a signal there ends a process with no chance to save.
+// Closing its windows lets it quit as it does for a person; a Chrome with no window is ended with its helpers.
+async function endLeftoverWindowsChrome(userDataDir: string): Promise<number | undefined> {
+  const pid = await windowsChromePidOn(userDataDir);
+  if (pid === undefined) return undefined;
+  if (await askWindowsProcessToQuit(pid)) {
+    const deadlineMs = Date.now() + quitWaitMs;
+    while (Date.now() < deadlineMs) {
+      await sleep(pollMs);
+      if (!isRunning(pid)) return pid;
+    }
+  }
+  await endWindowsProcessTree(pid);
   await sleep(pollMs);
   return pid;
 }

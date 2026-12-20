@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { windowsProcess } from "./windows-processes.ts";
 
 export interface ProcessInfo {
   pid: number;
@@ -23,6 +24,9 @@ const shellCommands = new Set([
   "npm",
   "pnpm",
   "bun",
+  "cmd",
+  "powershell",
+  "pwsh",
 ]);
 
 // Claude Code and Codex run each tool call in a fresh shell, so the direct parent pid changes per command.
@@ -46,6 +50,11 @@ export function resolveSessionName(env: NodeJS.ProcessEnv, startPid: number, loo
 }
 
 export function lookupProcess(pid: number): ProcessInfo | undefined {
+  if (process.platform === "win32") {
+    // Windows has no ttys, so the walk ends at the first ancestor that is not a shell or a launcher.
+    const found = windowsProcess(pid);
+    return found && { pid: found.pid, ppid: found.parentPid, command: found.commandName, tty: "" };
+  }
   try {
     const line = execFileSync("ps", ["-o", "pid=,ppid=,tty=,comm=", "-p", String(pid)], { encoding: "utf8" }).trim();
     const match = line.match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
