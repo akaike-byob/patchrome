@@ -12,6 +12,7 @@
 - Proxies
 - Scripting
 - Debug profile
+- Personal profile
 - Sessions, profiles and the daemon
 
 ## Global flags and output
@@ -134,6 +135,29 @@ Rules apply to every session in the profile; change them only when the user asks
 | `cdp help [Domain\|Domain.method]` | the CDP domains, commands and params this Chrome implements |
 | `devtools-url` | debugging URL for chrome-devtools, Lighthouse or heap snapshots |
 
+## Personal profile
+
+The user's own Chrome, with the logins it already has. Add `--profile personal` to every call. Use it only when
+the user asks for their own browser or accounts. It needs the extension: `setup_required` means the user must
+run `patchrome extension install`.
+
+| Command | Does |
+|---|---|
+| `open`, page, network and wait commands | as in a stealth profile, in an inactive tab of the user's Chrome |
+| `tabs --open` | Chrome tab id, URL and title of every web page the user has open; attaches nothing |
+| `tabs --shared` | the tabs the user shared from the extension's popup |
+| `adopt <chrome-tab-id>` | take one of the user's tabs into your session; Chrome asks the user unless the tab is shared or its site is always allowed |
+| `release [tab]` | hand an adopted tab back; it stays open. `close` and `session close` do the same for an adopted tab |
+| `cookies` | the current page's cookies only |
+| `extension install`, `extension status` | set up and check the extension; the user loads `~/.patchrome/extension` in `chrome://extensions` |
+| `extension update` | after a patchrome upgrade: copies the new extension and reloads it, which ends every session's tabs in the profile; run it only when the user asks |
+
+Refused with `unsupported_in_personal`: `login`, `state save|load|export|import`, `open --isolated`, proxy
+changes. Debug commands are refused too. A site on the user's blocked list fails `adopt` with `adopt_denied`,
+and a tab that navigates to one is gone on the next command.
+
+An adopted tab may hold unsaved work: do not reload it, navigate it or close its dialogs unless the user asked.
+
 ## Sessions, profiles and the daemon
 
 | Command | Does |
@@ -141,7 +165,8 @@ Rules apply to every session in the profile; change them only when the user asks
 | `session`, `session close` | your session name, label and tabs; close all your tabs |
 | `session label <text>` | what you are doing, shown on your Chrome tab group |
 | `sessions [pattern]`, `session close <session\|pattern>` | list sessions; close others by name or glob (`'work-*'`), only when the user asks |
-| `profile create <name> --mode stealth\|debug` | a profile's mode is fixed once made |
+| `profile create <name> --mode stealth\|debug\|personal` | a profile's mode is fixed once made |
+| `config set default-profile <name>`, `config unset default-profile` | the profile a call uses without `--profile`; change it only when the user asks |
 | `profile list` | every profile and its mode |
 | `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
 | `daemon status\|stop\|logs` | `stop` closes Chrome for every session; `status` shows the proxy rule count |

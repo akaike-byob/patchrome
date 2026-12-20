@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>patchrome</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body {
+        width: 320px;
+      }
+      header {
+        margin: -14px -14px 12px;
+        padding: 12px 14px;
+        background: linear-gradient(135deg, #4f8cff, #2a4fd6);
+        color: #fff;
+      }
+      header .muted {
+        color: rgb(255 255 255 / 85%);
+      }
+      header .dot {
+        box-shadow: 0 0 0 2px rgb(255 255 255 / 70%);
+      }
+      button.wide {
+        margin-top: 0;
+      }
+      .in-use {
+        margin: 10px 0 0;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border-left: 3px solid #d97706;
+        background: #fef3c7;
+        color: #92400e;
+        font-weight: 600;
+      }
+      .tone-amber {
+        --tone: #d97706;
+        --tone-text: #92400e;
+      }
+      .tone-teal {
+        --tone: #0d9488;
+        --tone-text: #0f766e;
+      }
+      .tone-violet {
+        --tone: #7c3aed;
+        --tone-text: #5b21b6;
+      }
+      section h2 {
+        color: var(--tone-text);
+      }
+      section li.row {
+        margin: 4px 0;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border-left: 3px solid var(--tone);
+        background: color-mix(in srgb, var(--tone) 9%, Canvas);
+      }
+      section li.row button {
+        border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+        background: Canvas;
+        color: var(--tone-text);
+      }
+      section .tag {
+        background: color-mix(in srgb, var(--tone) 18%, transparent);
+        color: var(--tone-text);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="row">
+      <h1><span class="dot" id="link-dot"></span><span id="link-text">Checking</span></h1>
+      <label class="muted"><input type="checkbox" id="pause" /> Pause</label>
+    </header>
+    <p class="muted" id="link-help" hidden></p>
+    <button class="primary wide" id="share">Share this tab</button>
+    <p class="error" id="share-error" hidden></p>
+    <p class="in-use" id="this-tab-in-use" hidden></p>
+    <section class="tone-amber">
+      <h2>Your tabs in use</h2>
+      <ul id="adopted-tabs"></ul>
+    </section>
+    <section class="tone-teal">
+      <h2>Shared by you, not in use</h2>
+      <ul id="shared-tabs"></ul>
+    </section>
+    <section class="tone-violet">
+      <h2>Opened by patchrome</h2>
+      <ul id="agent-tabs"></ul>
+    </section>
+    <footer class="row">
+      <span id="counts"></span>
+      <a href="#" id="options">Options</a>
+    </footer>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

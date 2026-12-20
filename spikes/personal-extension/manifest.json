@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "patchrome personal profile spike",
+  "description": "Spike 11: lets patchrome drive tabs it opens in this Chrome profile.",
+  "version": "0.0.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw6yMqGjTRZ+tLxcIwAVQekBP2dGcVqz65VoTGSMt4oLlXCF9iVphUWxhCpyHoC5CWT/MSEd1mT+MpDV5z/NWcqdJ6sTMfGo60qNqGqeauwgfNqafNktBXjkXtu5ShzYFbVdWtoDxZ0uiCldTSZe3LNpmzZ+w6mQiM7gfPEBjwIMrOxMlPIN1yc+ljyD6JownphxIqebV6Dq495Ry5cG8GorctvWdwzngp6+nV9BLwokyu6v+thlQKG/X/sOF5VdidygXaS8hi0qeLB3M8rPaHWsica51p5BPEPz3jUIpVYcIfnaiCyhIPMAi1REGtuWG6JaunOd32CCo0jbiNKDj0wIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "nativeMessaging", "tabs"],
+  "background": {
+    "service_worker": "service-worker.js"
+  }
+}

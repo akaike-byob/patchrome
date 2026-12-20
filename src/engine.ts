@@ -19,6 +19,7 @@ import { keepFocusDuring } from "./focus.ts";
 import { CommandError } from "./protocol.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import { readOriginStorageInPage, type OriginStorage } from "./origin-storage.ts";
+import type { PersonTab, PersonTabScope } from "./cdp-relay.ts";
 import type { ProfileMode } from "./profile-mode.ts";
 import type { ProxyRulesForChrome } from "./proxy-rules.ts";
 import type { TabGroupColor, TabGroupSummary } from "./tab-groups.ts";
@@ -66,7 +67,12 @@ export interface BrowserEngine {
   // Brings Chrome forward on purpose, for a person to use the tab.
   openForegroundPage(browserContextId?: string): Promise<Page>;
   // Closing Chrome's last tab would quit Chrome on some hosts, so the last tab leaves a blank one behind there.
+  // In a personal profile a tab the person owns is handed back, never closed.
   closePage(page: Page): Promise<void>;
+  // Personal profile only: the person's own open tabs, and taking one into a session.
+  listPersonTabs(scope: PersonTabScope): Promise<PersonTab[]>;
+  // approvalWaitMs is how long the person has to answer Chrome's question before the adopt is denied.
+  adoptPersonTab(chromeTabId: number, session: string, approvalWaitMs: number): Promise<Page>;
   cookies(urls: string[] | undefined, browserContextId?: string): Promise<Cookie[]>;
   addCookies(cookies: Cookie[], browserContextId?: string): Promise<void>;
   createIsolatedContext(): Promise<string>;
@@ -197,6 +203,7 @@ export class PatchrightEngine implements BrowserEngine {
     this.#proxyRulesExtensionId = proxyRulesId;
     switch (mode) {
       case "stealth":
+      case "personal":
         break;
       case "debug":
         this.#endpoint = await readDevToolsEndpoint(userDataDir);
@@ -277,6 +284,14 @@ export class PatchrightEngine implements BrowserEngine {
     } finally {
       this.#closingPages.delete(page);
     }
+  }
+
+  async listPersonTabs(): Promise<PersonTab[]> {
+    throw personalOnly();
+  }
+
+  async adoptPersonTab(): Promise<Page> {
+    throw personalOnly();
   }
 
   // Playwright does not know isolated contexts and files their pages under the persistent one, so
@@ -559,6 +574,14 @@ export class PatchrightEngine implements BrowserEngine {
   }
 }
 
+function personalOnly(): CommandError {
+  return new CommandError(
+    "bad_args",
+    "your own Chrome's tabs are reachable only from a personal profile",
+    "run it with --profile personal, after `patchrome extension install`",
+  );
+}
+
 // Port 0 lets Chrome pick a free port, so two debug profiles never collide. Chrome binds it to 127.0.0.1.
 // The extension flag lets Extensions.loadUnpacked load the tab groups extension over the launch pipe; it
 // opens no port.
@@ -569,6 +592,8 @@ function launchArgsFor(mode: ProfileMode): string[] {
       return [extensionLoading];
     case "debug":
       return [extensionLoading, "--remote-debugging-port=0"];
+    case "personal":
+      throw new Error("a personal profile attaches to the person's Chrome through the extension and is never launched");
   }
 }
 
@@ -615,7 +640,7 @@ interface CdpCookie {
   sameSite?: "Strict" | "Lax" | "None";
 }
 
-function playwrightCookieOf(cookie: CdpCookie): Cookie {
+export function playwrightCookieOf(cookie: CdpCookie): Cookie {
   return {
     name: cookie.name,
     value: cookie.value,

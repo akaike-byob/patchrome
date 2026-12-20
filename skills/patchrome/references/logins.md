@@ -9,6 +9,8 @@ in. Never log out of a site another agent may be using.
 2. Otherwise, a person signs in: `login <url> --until <url-glob>`.
 3. A saved state file from earlier: `state load <file>`.
 4. A different account, or a clean cookie jar: `open --isolated` as your session's first tab.
+5. The user asks you to work in their own Chrome, or a login refuses the copy (Google accounts do): `--profile personal`,
+   which has every login already. See the personal profile section of the command reference.
 
 ## `state import`
 

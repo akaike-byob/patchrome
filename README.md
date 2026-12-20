@@ -197,6 +197,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `reload [--wait ...]` | reload the current tab |
 | `tabs [--all]` | your tabs; `--all` lists every session's, read-only |
 | `switch <tab>`, `close [tab]` | among your own tabs |
+| `tabs --open`, `tabs --shared`, `adopt <chrome-tab-id>`, `release [tab]` | [personal profile](#personal-profile): list your own Chrome's tabs, take one into the session, hand it back |
 | `snapshot [--inline\|--out <file>]` | accessibility tree with `@refs`, iframes included, to a file |
 | `click <ref>\|<element>`, `fill <ref>\|<element> <text>`, `press <key>` | act on the page; `<element>` is a locator, see [Scripting](#scripting) |
 | `click --selector <css> [--frame <iframe-css>]` | act on elements a snapshot cannot show: CSS pierces closed shadow roots |
@@ -231,7 +232,9 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `cdp <Domain.method> [params-json]` | debug profile: raw CDP on your current tab |
 | `cdp help [Domain\|Domain.method]` | debug profile: CDP reference read from the running Chrome's `/json/protocol` |
 | `devtools-url` | debug profile: the `127.0.0.1` endpoint for chrome-devtools-mcp |
-| `profile create <name> --mode stealth\|debug` | fix a profile's mode before first use |
+| `profile create <name> --mode stealth\|debug\|personal` | fix a profile's mode before first use |
+| `extension install`, `extension update`, `extension status` | set up, update and check the extension a [personal profile](#personal-profile) needs |
+| `config set default-profile <name>`, `config unset default-profile` | the profile a command uses without `--profile` |
 | `profile list` | every profile and its mode |
 | `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
 | `audit [--count <n>]` | recent login copies into and out of profiles, with who approved them, and proxy changes |
@@ -272,7 +275,9 @@ closed set:
 | `daemon_outdated` | the daemon was started by a newer or unrelated patchrome build | `npx -y patchrome@latest`, or `patchrome daemon stop` when no agent is browsing |
 | `bad_args` | wrong usage, or a JS error in `eval` | read the message |
 | `unsupported_in_stealth` | the command needs a debug profile | rerun with `--profile debug` |
+| `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings | rerun with `--profile stealth` |
 | `copy_denied` | the person did not approve a login copy | approve the prompt, or run the command yourself |
+| `adopt_denied` | the person denied `adopt`, or the site is on the blocked list | ask the person, or have them click Share this tab |
 | `no_display` | Linux, and the shell has no X or Wayland display | `DISPLAY=:20 patchrome session`, with a display from the hint |
 | `setup_required` | this machine needs a change before patchrome can run Chrome, such as WSL in NAT networking mode | follow the hint |
 | `proxy_auth_failed` | a proxy refused its stored password, or asked for one and none is stored | fix the password with `proxy add` |
@@ -599,6 +604,75 @@ agents can use sites you already use, without tripping bot walls meant for bulk 
 for unauthorized access, credential stuffing, mass account creation, or scraping against a site's
 terms. You are responsible for what your agents do with it.
 
+### Personal profile
+
+A personal profile drives your own Chrome, in your default Chrome profile, with the logins you already have.
+Nothing is copied. An extension you install once attaches the tabs, because Chrome ignores debugging flags on
+its default profile.
+
+```bash
+patchrome extension install      # copies the extension and its bridge to ~/.patchrome, opens chrome://extensions
+# there: Developer mode -> Load unpacked -> ~/.patchrome/extension (the path is on the clipboard: Cmd+Shift+G, paste)
+patchrome extension status       # connected: Chrome runs extension 0.4.0
+
+patchrome --profile personal open https://github.com/notifications
+patchrome --profile personal snapshot
+```
+
+`--profile personal` is a personal profile unless you create it otherwise. `open` creates an inactive tab in
+your Chrome window, so Chrome stays behind the app you are using. Page commands, network capture, tab groups
+and popups work as in a stealth profile.
+
+A session can also work on a tab you opened yourself:
+
+```bash
+patchrome --profile personal tabs --open     # Chrome tab id, URL and title of every open web page
+patchrome --profile personal adopt 1750282083
+patchrome --profile personal text
+patchrome --profile personal release         # detaches; the tab stays open
+```
+
+`adopt` makes Chrome ask you once per tab, in a small window: Allow, Always allow this site, or Deny. Deny
+fails the command with `adopt_denied`. To skip the question for one tab, click the patchrome icon on it and
+then Share this tab; `tabs --shared` lists those. A tab you opened is never closed by patchrome: `close`,
+`session close`, idle parking and a daemon stop all hand it back, and it is not reopened after a restart.
+
+Limits you set in the extension:
+
+- **Blocked sites**, in the extension's options. patchrome never attaches a tab on a listed host or its
+  subdomains. A tab that navigates to one is let go before the page loads: a patchrome tab closes and the
+  command fails with `tab_gone`; a tab of yours is handed back.
+- **Always allowed sites**, in the same place: `adopt` skips the question there.
+- **Pause**, in the popup. It closes patchrome's tabs, hands yours back and refuses new work with
+  `setup_required` until you turn it off.
+
+How it works: the daemon runs a CDP relay on a unix socket. Patchright connects to the relay. The relay
+answers browser-level CDP itself and sends tab-level CDP through a native messaging host, the bridge, to the
+extension, which calls `chrome.debugger`. No TCP port opens. The extension holds the list of tabs it may
+attach, so a faulty command cannot reach another tab.
+
+What differs from a stealth profile:
+
+- Chrome shows "patchrome started debugging this browser" while a session holds a tab. Pages cannot see it.
+  Clicking Cancel on it detaches every tab, and the next command on one fails with `tab_gone`.
+- The daemon never starts Chrome with flags and never ends it. If Chrome is not running, the first command
+  starts it the way a click on its icon does.
+- `cookies` lists only the current page's cookies. `login`, `state save|load|export|import`, `open --isolated`
+  and proxy changes are refused with `unsupported_in_personal`, because they would read or change your own
+  Chrome's logins or network settings. Debug commands are refused as in a stealth profile.
+- Every agent session on this machine that names the profile can open any site you are signed in to, unless
+  the site is on the blocked list. `stealth` stays the default for that reason. To change the default:
+
+```bash
+patchrome config set default-profile personal    # --profile and $PATCHROME_PROFILE still override it
+patchrome config unset default-profile           # back to stealth
+```
+
+macOS and Linux only. After a patchrome upgrade, run `patchrome extension update`: it copies the new files
+and has the extension reload itself, which closes patchrome's tabs and hands yours back. `extension status`
+says when the running version and this patchrome's version differ. The extension and the bridge live in
+`~/.patchrome/`, outside the cache folder, so clearing `~/.cache` does not break them.
+
 ## Roadmap
 
 - **M1, core loop** (done): daemon, sessions and tab ownership, `open`, `goto`, `snapshot`, `click`,
@@ -613,6 +687,8 @@ terms. You are responsible for what your agents do with it.
   history with refs rewritten as locators, the Node library, and examples in sh, Python, Node and Go.
 - **WSL** (done): the Windows Chrome through a pipe relay, and `state import` from it.
 - **Proxies** (done): HTTPS and HTTP proxies with passwords, host rules through a bundled extension, `proxy test`.
+- **Personal profile** (done): your own Chrome through an extension, `adopt` and `release` for tabs you opened,
+  blocked sites and Pause.
 
 ## Development
 

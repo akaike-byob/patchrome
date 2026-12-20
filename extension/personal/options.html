@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>patchrome options</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>patchrome options</h1>
+    <h2>Blocked sites</h2>
+    <p class="muted">
+      One host per line, for example <code>mybank.com</code>. A host covers its subdomains. patchrome never attaches a
+      tab on these sites and lets go of a tab that navigates to one.
+    </p>
+    <textarea id="blocked-hosts" spellcheck="false"></textarea>
+    <h2>Always allowed sites</h2>
+    <p class="muted">A session can take a tab on these sites without asking you.</p>
+    <textarea id="allowed-hosts" spellcheck="false"></textarea>
+    <p><button class="primary" id="save">Save</button> <span class="muted" id="saved" role="status"></span></p>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

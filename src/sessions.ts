@@ -8,6 +8,9 @@ export interface Tab {
   page: Page;
   generations: SnapshotGenerations;
   isClosed: boolean;
+  // The person opened this tab in their own Chrome and a session took it over. It is handed back, never closed,
+  // and never reopened after a restart.
+  isPersonOwned: boolean;
   // An alert, confirm or prompt nobody has answered yet. The page runs no script and answers no command
   // while it shows.
   openDialog: Dialog | undefined;
@@ -77,6 +80,7 @@ export class SessionRegistry {
       page: page as Page,
       generations: new SnapshotGenerations(),
       isClosed: false,
+      isPersonOwned: false,
       openDialog: undefined,
       onDialogOpened: (listener) => {
         dialogListeners.add(listener);
@@ -224,7 +228,9 @@ export class SessionRegistry {
       isIsolated: session.browserContextId !== undefined,
       label: session.label,
       currentTabId: session.currentTabId,
-      tabs: [...session.tabIds].map((id) => ({ id, url: this.#tabs.get(id)?.page.url() ?? "" })),
+      tabs: [...session.tabIds]
+        .filter((id) => this.#tabs.get(id)?.isPersonOwned !== true)
+        .map((id) => ({ id, url: this.#tabs.get(id)?.page.url() ?? "" })),
     }));
   }
 

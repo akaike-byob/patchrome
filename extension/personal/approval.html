@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>patchrome asks for a tab</title>
+    <link rel="stylesheet" href="page.css" />
+    <style>
+      body {
+        padding: 20px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Let patchrome use this tab?</h1>
+    <p><strong id="title"></strong></p>
+    <p class="muted">Site: <span id="host"></span></p>
+    <p class="muted">
+      Asked by session <span id="session"></span>. It can read the page and act on it until it lets go.
+    </p>
+    <div class="actions">
+      <button class="primary" data-decision="allow">Allow</button>
+      <button data-decision="always">Always allow this site</button>
+      <button data-decision="deny">Deny</button>
+    </div>
+    <script type="module" src="approval.js"></script>
+  </body>
+</html>

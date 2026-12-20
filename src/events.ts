@@ -17,6 +17,7 @@ export type WatchEvent =
 export function eventKindsFor(mode: ProfileMode): readonly WatchEventKind[] {
   switch (mode) {
     case "stealth":
+    case "personal":
       return ["navigation", "load", "response"];
     case "debug":
       return watchEventKinds;
@@ -37,9 +38,9 @@ export function parseWatchEventKinds(raw: string | undefined, mode: ProfileMode)
     }
     if (!(available as readonly string[]).includes(kind)) {
       throw new CommandError(
-        "unsupported_in_stealth",
+        mode === "personal" ? "unsupported_in_personal" : "unsupported_in_stealth",
         `watch --events ${kind} needs a debug profile`,
-        "stealth profiles keep Runtime off so sites cannot detect them; run with --profile debug",
+        "stealth and personal profiles keep Runtime off so sites cannot detect them; run with --profile debug",
       );
     }
   }

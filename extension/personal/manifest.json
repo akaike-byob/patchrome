@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "patchrome",
+  "description": "Lets the patchrome CLI drive tabs it opens, and tabs you hand over, in this Chrome profile.",
+  "version": "0.4.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw6yMqGjTRZ+tLxcIwAVQekBP2dGcVqz65VoTGSMt4oLlXCF9iVphUWxhCpyHoC5CWT/MSEd1mT+MpDV5z/NWcqdJ6sTMfGo60qNqGqeauwgfNqafNktBXjkXtu5ShzYFbVdWtoDxZ0uiCldTSZe3LNpmzZ+w6mQiM7gfPEBjwIMrOxMlPIN1yc+ljyD6JownphxIqebV6Dq495Ry5cG8GorctvWdwzngp6+nV9BLwokyu6v+thlQKG/X/sOF5VdidygXaS8hi0qeLB3M8rPaHWsica51p5BPEPz3jUIpVYcIfnaiCyhIPMAi1REGtuWG6JaunOd32CCo0jbiNKDj0wIDAQAB",
+  "minimum_chrome_version": "125",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["debugger", "nativeMessaging", "tabs", "tabGroups", "alarms", "webNavigation", "storage"],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "patchrome",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "options_page": "options.html"
+}

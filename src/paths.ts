@@ -27,11 +27,47 @@ export function approvalBundlesDirFrom(env: NodeJS.ProcessEnv = process.env): st
   return join(cacheRoot(env), "approval-app");
 }
 
+// Where `patchrome extension install` puts the files Chrome loads and runs. A cache folder can be wiped, which
+// would break the loaded extension, so they live in the home folder. PATCHROME_HOME moves them with everything else.
+export function installRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PATCHROME_HOME ?? join(homedir(), ".patchrome");
+}
+
+// One bridge serves the person's Chrome, whatever patchrome profile drives it. On macOS Chrome starts the bridge
+// without the terminal's folder access, so its files live here and not in the package, which may sit in Documents.
+export interface BridgePaths {
+  bridgeDir: string;
+  runtimeDir: string;
+  socketPath: string;
+  launcherPath: string;
+  scriptPath: string;
+  logPath: string;
+  // The copy of the extension that Chrome loads; it survives a package cache that moves.
+  extensionDir: string;
+}
+
+export function bridgePathsFrom(env: NodeJS.ProcessEnv = process.env): BridgePaths {
+  const bridgeDir = join(installRoot(env), "bridge");
+  // The socket and the log are made while Chrome runs, so they stay with the other runtime files.
+  const runtimeDir = join(cacheRoot(env), "bridge");
+  return {
+    bridgeDir,
+    runtimeDir,
+    socketPath: join(runtimeDir, "bridge.sock"),
+    launcherPath: join(bridgeDir, "patchrome-bridge"),
+    scriptPath: join(bridgeDir, "bridge.mjs"),
+    logPath: join(runtimeDir, "bridge.log"),
+    extensionDir: join(installRoot(env), "extension"),
+  };
+}
+
 export interface ProfilePaths {
   profileDir: string;
   profileConfigPath: string;
   chromeProfileDir: string;
   socketPath: string;
+  // Where a personal profile's relay listens for Patchright.
+  relaySocketPath: string;
   lockDir: string;
   // Holds the listening daemon's pid, so a client can end a daemon that stopped answering.
   pidPath: string;
@@ -57,6 +93,7 @@ export function profilePaths(profile: string, env: NodeJS.ProcessEnv = process.e
     profileConfigPath: join(profileDir, "profile.json"),
     chromeProfileDir: join(profileDir, "chrome-profile"),
     socketPath,
+    relaySocketPath: join(profileDir, "relay.sock"),
     lockDir: join(profileDir, "daemon.lock"),
     pidPath: join(profileDir, "daemon.pid"),
     logPath: join(profileDir, "daemon.log"),
