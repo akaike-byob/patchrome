@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { access } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Cookie, type Page } from "patchright";
 import { CdpRelay, extensionSetupHint, type PersonTab, type PersonTabScope } from "./cdp-relay.ts";
@@ -8,6 +7,7 @@ import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { playwrightCookieOf, type BrowserEngine, type DebuggingEndpoint, type ProxyFailure } from "./engine.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import type { OriginStorage } from "./origin-storage.ts";
+import { isSocketListening } from "./paths.ts";
 import { CommandError } from "./protocol.ts";
 import type { ProxyRulesForChrome } from "./proxy-rules.ts";
 import type { TabGroupColor, TabGroupSummary } from "./tab-groups.ts";
@@ -67,11 +67,11 @@ export class PersonalChromeEngine implements BrowserEngine {
   // The bridge exists only while Chrome runs with the extension on. A Chrome that is not running is started
   // the way a click on its icon starts it, with no flags.
   async #waitForBridge(): Promise<void> {
-    if (await pathExists(this.#bridgeSocketPath)) return;
+    if (await isSocketListening(this.#bridgeSocketPath)) return;
     this.#startChrome();
     for (let waitedMs = 0; waitedMs < chromeStartWaitMs; waitedMs += bridgePollMs) {
       await sleep(bridgePollMs);
-      if (await pathExists(this.#bridgeSocketPath)) return;
+      if (await isSocketListening(this.#bridgeSocketPath)) return;
     }
     throw new CommandError(
       "setup_required",
@@ -91,12 +91,18 @@ export class PersonalChromeEngine implements BrowserEngine {
           .on("error", () => {})
           .unref();
         return;
-      case "wsl":
       case "windows":
+        // `start` finds chrome.exe through the App Paths registry key, as the Run box does.
+        spawn("cmd.exe", ["/d", "/c", "start", "", "chrome"], { stdio: "ignore", detached: true, windowsHide: true })
+          .on("error", () => {})
+          .unref();
+        return;
+      // A daemon inside WSL cannot reach the pipe of a bridge that the Windows Chrome started.
+      case "wsl":
       case "unsupported":
         throw new CommandError(
           "setup_required",
-          `a personal profile needs macOS or Linux; this host is ${this.#hostPlatform}`,
+          `a personal profile needs macOS, Linux or Windows; this host is ${this.#hostPlatform}`,
           "use the stealth profile here",
         );
     }
@@ -286,13 +292,6 @@ export class PersonalChromeEngine implements BrowserEngine {
     if (!this.#relay) throw new Error("engine not launched");
     return this.#relay;
   }
-}
-
-async function pathExists(path: string): Promise<boolean> {
-  return access(path).then(
-    () => true,
-    () => false,
-  );
 }
 
 function unsupported(feature: string, reason: string): CommandError {

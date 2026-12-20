@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, rm } from "node:fs/promises";
+import { access, chmod, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 
@@ -52,15 +52,19 @@ export interface BridgePaths {
   extensionDir: string;
 }
 
-export function bridgePathsFrom(env: NodeJS.ProcessEnv = process.env): BridgePaths {
+export function bridgePathsFrom(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): BridgePaths {
   const bridgeDir = join(installRoot(env), "bridge");
   // The socket and the log are made while Chrome runs, so they stay with the other runtime files.
   const runtimeDir = join(cacheRoot(env), "bridge");
   return {
     bridgeDir,
     runtimeDir,
-    socketPath: join(runtimeDir, "bridge.sock"),
-    launcherPath: join(bridgeDir, "patchrome-bridge"),
+    socketPath: localSocketPathIn(runtimeDir, "bridge", platform),
+    // Chrome on Windows starts a host through cmd.exe, which runs a batch file and not a shell script.
+    launcherPath: join(bridgeDir, platform === "win32" ? "patchrome-bridge.bat" : "patchrome-bridge"),
     scriptPath: join(bridgeDir, "bridge.mjs"),
     logPath: join(runtimeDir, "bridge.log"),
     extensionDir: join(installRoot(env), "extension"),
@@ -93,10 +97,22 @@ export function isNamedPipe(socketPath: string): boolean {
 // Windows has no socket files: Node listens on a named pipe there, and every pipe on the machine shares one
 // namespace. The folder's hash keeps two cache roots, and two people on one machine, on different pipes.
 // Windows lets other accounts read a pipe but not write to it, so only its owner can send a command.
-function daemonSocketPathIn(profileDir: string, platform: NodeJS.Platform): string {
-  if (platform !== "win32") return join(profileDir, "daemon.sock");
-  const folderHash = createHash("sha256").update(profileDir.toLowerCase()).digest("hex").slice(0, 16);
-  return `${namedPipePrefix}patchrome-${folderHash}-daemon`;
+function localSocketPathIn(dir: string, name: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return join(dir, `${name}.sock`);
+  const folderHash = createHash("sha256").update(dir.toLowerCase()).digest("hex").slice(0, 16);
+  return `${namedPipePrefix}patchrome-${folderHash}-${name}`;
+}
+
+// Whether a listener holds the socket. Opening a pipe to look would count as a connection to its listener, so
+// a pipe is found in the list Windows keeps of them.
+export async function isSocketListening(socketPath: string): Promise<boolean> {
+  if (!isNamedPipe(socketPath))
+    return access(socketPath).then(
+      () => true,
+      () => false,
+    );
+  const pipeNames = await readdir(namedPipePrefix).catch((): string[] => []);
+  return pipeNames.includes(socketPath.slice(namedPipePrefix.length));
 }
 
 // A socket file outlives its listener, so the next daemon removes it before listening. A named pipe goes with
@@ -117,10 +133,11 @@ export function profilePaths(
   platform: NodeJS.Platform = process.platform,
 ): ProfilePaths {
   const profileDir = join(cacheRoot(env), profile);
-  // The pipe is named after the folder as the daemon on Windows spells it, not after its mount in WSL.
-  const socketPath = isDaemonOnWindowsFrom(env)
-    ? daemonSocketPathIn(win32.join(windowsCacheRootsFrom(env).windowsCacheRoot, profile), "win32")
-    : daemonSocketPathIn(profileDir, platform);
+  // The pipes are named after the folder as the daemon on Windows spells it, not after its mount in WSL.
+  const isOnWindows = isDaemonOnWindowsFrom(env);
+  const socketDir = isOnWindows ? win32.join(windowsCacheRootsFrom(env).windowsCacheRoot, profile) : profileDir;
+  const socketPlatform = isOnWindows ? "win32" : platform;
+  const socketPath = localSocketPathIn(socketDir, "daemon", socketPlatform);
   if (!isNamedPipe(socketPath) && Buffer.byteLength(socketPath) > maxSocketPathBytes) {
     throw new CommandError(
       "bad_args",
@@ -133,7 +150,7 @@ export function profilePaths(
     profileConfigPath: join(profileDir, "profile.json"),
     chromeProfileDir: join(profileDir, "chrome-profile"),
     socketPath,
-    relaySocketPath: join(profileDir, "relay.sock"),
+    relaySocketPath: localSocketPathIn(socketDir, "relay", socketPlatform),
     lockDir: join(profileDir, "daemon.lock"),
     pidPath: join(profileDir, "daemon.pid"),
     logPath: join(profileDir, "daemon.log"),

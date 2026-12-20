@@ -63,8 +63,7 @@ errors, traces and raw CDP, and it lets chrome-devtools-mcp attach for Lighthous
 
 ## Requirements
 
-- macOS, desktop Linux, Windows 11, or WSL 2 on Windows 11. On Windows the stealth and debug profiles
-  run; a personal profile needs macOS or Linux.
+- macOS, desktop Linux, Windows 11, or WSL 2 on Windows 11.
 - On WSL patchrome drives the Windows Chrome, not a Chrome inside WSL, through a daemon that runs on
   Windows. That needs Node.js 24.2 or newer on Windows too, and Windows programs on the WSL `PATH`
   (the WSL default). `PATCHROME_DAEMON_HOST=wsl` keeps the daemon inside WSL instead; that mode needs
@@ -627,7 +626,8 @@ its default profile.
 
 ```bash
 patchrome extension install      # copies the extension and its bridge to ~/.patchrome, opens chrome://extensions
-# there: Developer mode -> Load unpacked -> ~/.patchrome/extension (the path is on the clipboard: Cmd+Shift+G, paste)
+# there: Developer mode -> Load unpacked -> ~/.patchrome/extension (the path is on the clipboard: Cmd+Shift+G, paste;
+# on Windows paste it into the file dialog's Folder box)
 patchrome extension status       # connected: Chrome runs extension 0.4.0
 
 patchrome --profile personal open https://github.com/notifications
@@ -683,7 +683,12 @@ patchrome config set default-profile personal    # --profile and $PATCHROME_PROF
 patchrome config unset default-profile           # back to stealth
 ```
 
-macOS and Linux only. After a patchrome upgrade, run `patchrome extension update`: it copies the new files
+On Windows the bridge's launcher is a batch file, and `extension install` names it to Chrome with a key under
+`HKCU\Software\Google\Chrome\NativeMessagingHosts`, which needs no administrator. The bridge and the relay
+listen on named pipes. On WSL the three `extension` commands run on the Windows patchrome, since the extension
+lives in the Windows Chrome; with the daemon inside WSL a personal profile is not available.
+
+After a patchrome upgrade, run `patchrome extension update`: it copies the new files
 and has the extension reload itself, which closes patchrome's tabs and hands yours back. `extension status`
 says when the running version and this patchrome's version differ. The extension and the bridge live in
 `~/.patchrome/`, outside the cache folder, so clearing `~/.cache` does not break them.
@@ -701,7 +706,7 @@ says when the running version and this patchrome's version differ. The extension
 - **M5, scripting** (done): locators, `--inline` and `--out`, `network get --url`, `pipe`, session
   history with refs rewritten as locators, the Node library, and examples in sh, Python, Node and Go.
 - **WSL** (done): the Windows Chrome through a pipe relay, and `state import` from it.
-- **Windows** (done): the stealth and debug profiles on a named pipe, and one daemon shared with WSL.
+- **Windows** (done): every profile on named pipes, and one daemon shared with WSL.
 - **Proxies** (done): HTTPS and HTTP proxies with passwords, host rules through a bundled extension, `proxy test`.
 - **Personal profile** (done): your own Chrome through an extension, `adopt` and `release` for tabs you opened,
   blocked sites and Pause.
