@@ -92,6 +92,7 @@ export class PersonalChromeEngine implements BrowserEngine {
           .unref();
         return;
       case "wsl":
+      case "windows":
       case "unsupported":
         throw new CommandError(
           "setup_required",

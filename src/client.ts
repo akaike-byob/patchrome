@@ -1,12 +1,20 @@
 import { currentBuildId, isNewerBuild, moduleExtension } from "./build-id.ts";
 import { execFile, spawn } from "node:child_process";
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { connect, type Socket } from "node:net";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { idleMsFrom, isTestHeadlessFrom, profilePaths, type ProfilePaths } from "./paths.ts";
+import { idleMsFrom, isTestHeadlessFrom, profilePaths, removeSocketFile, type ProfilePaths } from "./paths.ts";
+import { endWindowsProcessTree, windowsCommandLineOf } from "./windows-processes.ts";
+import {
+  connectThroughWindowsRelay,
+  isDaemonOnWindowsFrom,
+  rewritePathsForWindows,
+  startWindowsDaemon,
+  type DaemonSocket,
+} from "./wsl-windows-daemon.ts";
 import {
   CommandError,
   type CommandArgs,
@@ -46,7 +54,7 @@ interface PendingRequest {
   onStream: (stream: DaemonStreamLine["stream"]) => void;
   timer: NodeJS.Timeout;
   // A socket closed on purpose closes after its replacement opened; it fails only its own requests.
-  socket: Socket;
+  socket: DaemonSocket;
 }
 
 // One socket to one profile's daemon, carrying any number of requests told apart by id. A CLI call sends one
@@ -58,7 +66,7 @@ export const noDaemonRunningPrefix = "no daemon running for profile";
 export class DaemonConnection {
   readonly #profile: string;
   readonly #env: NodeJS.ProcessEnv;
-  #socket: Promise<Socket> | undefined;
+  #socket: Promise<DaemonSocket> | undefined;
   #pending = new Map<number, PendingRequest>();
   #nextId = 1;
   #replacingDaemon: Promise<boolean> | undefined;
@@ -71,6 +79,13 @@ export class DaemonConnection {
   }
 
   async request(request: CommandRequest): Promise<DaemonResponse> {
+    if (!isDaemonOnWindowsFrom(this.#env)) return this.#requestOnce(request);
+    const { args, toWslPaths } = rewritePathsForWindows(request.args, this.#env);
+    const response = await this.#requestOnce({ ...request, args: args as CommandArgs });
+    return rewriteStrings(response, toWslPaths);
+  }
+
+  async #requestOnce(request: CommandRequest): Promise<DaemonResponse> {
     const response = await this.#send(request);
     if (response.ok || response.error.code !== "daemon_outdated") return response;
     // Requests in flight together share one replacement.
@@ -85,6 +100,12 @@ export class DaemonConnection {
   // launching a Chrome before the old one has closed. Returns whether a retry can reach a current daemon.
   async #replaceOutdatedDaemon(session: string): Promise<boolean> {
     const buildId = currentBuildId(this.#env);
+    if (isDaemonOnWindowsFrom(this.#env)) {
+      // The Windows patchrome replaces a daemon older than itself. One it leaves alone is not this build's to end.
+      this.close();
+      await startWindowsDaemon(this.#profile, this.#env);
+      return (await this.#runningDaemon(session))?.buildId === buildId;
+    }
     const outdated = await this.#runningDaemon(session);
     if (outdated === undefined || !isNewerBuild(buildId, outdated.buildId)) return false;
     const paths = profilePaths(this.#profile, this.#env);
@@ -108,6 +129,8 @@ export class DaemonConnection {
   // no request can reach, so it ends here with its Chrome. Saved sessions come back on their next command.
   // Holding the start lock keeps other CLIs from launching a Chrome before the old one is gone.
   async #endUnansweringDaemon(session: string): Promise<number | undefined> {
+    // The start lock holds a Windows pid, which WSL cannot check, so a stuck daemon is left for a Windows CLI.
+    if (isDaemonOnWindowsFrom(this.#env)) return undefined;
     const paths = profilePaths(this.#profile, this.#env);
     await acquireLock(paths.lockDir);
     try {
@@ -117,7 +140,7 @@ export class DaemonConnection {
       this.close();
       await killDaemonAndChrome(pid);
       await waitForExit(pid);
-      await rm(paths.socketPath, { force: true });
+      await removeSocketFile(paths.socketPath);
       await rm(paths.pidPath, { force: true });
       return pid;
     } finally {
@@ -186,14 +209,26 @@ export class DaemonConnection {
     this.#socket = undefined;
   }
 
-  #connect(shouldStartDaemon: boolean): Promise<Socket> {
+  #connect(shouldStartDaemon: boolean): Promise<DaemonSocket> {
     if (this.#socket !== undefined) return this.#socket;
     const connecting = (async () => {
       const paths = profilePaths(this.#profile, this.#env);
-      const existing = await tryConnect(paths.socketPath);
+      const isOnWindows = isDaemonOnWindowsFrom(this.#env);
+      const existing = await (isOnWindows
+        ? connectThroughWindowsRelay(paths.socketPath)
+        : tryConnect(paths.socketPath));
       if (existing) return this.#attach(existing);
       if (!shouldStartDaemon) throw new CommandError("daemon_unreachable", `${noDaemonRunningPrefix} ${this.#profile}`);
-      return this.#attach(await startDaemonAndConnect(this.#profile, paths, this.#env));
+      if (!isOnWindows) return this.#attach(await startDaemonAndConnect(this.#profile, paths, this.#env));
+      await startWindowsDaemon(this.#profile, this.#env);
+      const started = await connectThroughWindowsRelay(paths.socketPath);
+      if (!started)
+        throw new CommandError(
+          "daemon_unreachable",
+          `the daemon on Windows for profile ${this.#profile} started but its pipe ${paths.socketPath} did not open`,
+          `see ${paths.logPath}`,
+        );
+      return this.#attach(started);
     })();
     this.#socket = connecting;
     // A failed connect is not cached: the next request tries again.
@@ -203,7 +238,7 @@ export class DaemonConnection {
     return connecting;
   }
 
-  #attach(socket: Socket): Socket {
+  #attach(socket: DaemonSocket): DaemonSocket {
     let buffer = "";
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
@@ -247,9 +282,19 @@ export class DaemonConnection {
   }
 
   // An idle socket must not keep a script's process alive after its last request.
-  #unrefWhenIdle(socket: Socket): void {
+  #unrefWhenIdle(socket: DaemonSocket): void {
     if (this.#pending.size === 0) socket.unref();
   }
+}
+
+// Every string in a response, at any depth: the lines a person reads and the fields a script reads.
+function rewriteStrings<Value>(value: Value, rewrite: (text: string) => string): Value {
+  if (typeof value === "string") return rewrite(value) as Value;
+  if (Array.isArray(value)) return value.map((entry) => rewriteStrings(entry, rewrite)) as Value;
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, entry]) => [name, rewriteStrings(entry, rewrite)]),
+  ) as Value;
 }
 
 function daemonControl(session: string, command: "daemon-status" | "daemon-stop"): CommandRequest {
@@ -290,8 +335,11 @@ function answersStatus(socketPath: string, session: string, env: NodeJS.ProcessE
 // The pid file can outlive its daemon, and the system may have handed the pid to another process since.
 async function isDaemonProcess(pid: number): Promise<boolean> {
   try {
-    const { stdout } = await execFileAsync("ps", ["-o", "command=", "-p", String(pid)]);
-    return stdout.includes("__daemon");
+    const commandLine =
+      process.platform === "win32"
+        ? await windowsCommandLineOf(pid)
+        : (await execFileAsync("ps", ["-o", "command=", "-p", String(pid)])).stdout;
+    return commandLine.includes("__daemon");
   } catch {
     return false;
   }
@@ -301,6 +349,8 @@ async function isDaemonProcess(pid: number): Promise<boolean> {
 // never kills Chrome. Patchright starts Chrome as a process group leader, so killing each child's group takes
 // Chrome's helper processes with it.
 async function killDaemonAndChrome(pid: number): Promise<void> {
+  // Windows has no process groups; Chrome is the daemon's child there, so ending the tree takes both.
+  if (process.platform === "win32") return endWindowsProcessTree(pid);
   const { stdout } = await execFileAsync("pgrep", ["-P", String(pid)]).catch(() => ({ stdout: "" }));
   const childPids = stdout
     .split("\n")
@@ -333,7 +383,11 @@ async function acquireLock(lockDir: string): Promise<void> {
 
 // Three agents starting at once must end with one daemon. `mkdir` is atomic, so exactly one starter
 // wins the lock and spawns; the rest poll the socket until the winner's daemon answers.
-async function startDaemonAndConnect(profile: string, paths: ProfilePaths, env: NodeJS.ProcessEnv): Promise<Socket> {
+async function startDaemonAndConnect(
+  profile: string,
+  paths: ProfilePaths,
+  env: NodeJS.ProcessEnv,
+): Promise<DaemonSocket> {
   await mkdir(paths.profileDir, { recursive: true });
   const deadlineMs = Date.now() + daemonStartTimeoutMs;
   while (Date.now() < deadlineMs) {
@@ -399,6 +453,8 @@ async function spawnDaemon(profile: string, paths: ProfilePaths, env: NodeJS.Pro
   const logFile = await open(paths.logPath, "a");
   const child = spawn(process.execPath, [cliPath, "__daemon", "--profile", profile], {
     detached: true,
+    // A detached process on Windows gets a console window of its own unless it is hidden.
+    windowsHide: true,
     stdio: ["ignore", logFile.fd, logFile.fd],
     env,
   });
@@ -408,7 +464,7 @@ async function spawnDaemon(profile: string, paths: ProfilePaths, env: NodeJS.Pro
   await logFile.close();
 }
 
-function tryConnect(socketPath: string): Promise<Socket | undefined> {
+function tryConnect(socketPath: string): Promise<DaemonSocket | undefined> {
   return new Promise((resolve) => {
     const socket = connect(socketPath);
     socket.once("connect", () => {

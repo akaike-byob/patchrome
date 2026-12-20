@@ -34,7 +34,7 @@ patchrome text
 
 > [!NOTE]
 > Early software. The core loop, network capture, scraping, the debug profile and scripting work
-> (milestones M1 to M5 below). macOS, desktop Linux and WSL are supported.
+> (milestones M1 to M5 below). macOS, desktop Linux, Windows and WSL are supported.
 
 ## Why
 
@@ -63,10 +63,13 @@ errors, traces and raw CDP, and it lets chrome-devtools-mcp attach for Lighthous
 
 ## Requirements
 
-- macOS, desktop Linux, or WSL 2 on Windows 11 with mirrored networking (`networkingMode=mirrored` in
-  `.wslconfig`). On WSL patchrome drives the Windows Chrome, not a Chrome inside WSL. In NAT mode the
-  daemon refuses to start with `setup_required`; open an issue if you need NAT. Windows itself, outside
-  WSL, is not supported yet.
+- macOS, desktop Linux, Windows 11, or WSL 2 on Windows 11. On Windows the stealth and debug profiles
+  run; a personal profile needs macOS or Linux.
+- On WSL patchrome drives the Windows Chrome, not a Chrome inside WSL, through a daemon that runs on
+  Windows. That needs Node.js 24.2 or newer on Windows too, and Windows programs on the WSL `PATH`
+  (the WSL default). `PATCHROME_DAEMON_HOST=wsl` keeps the daemon inside WSL instead; that mode needs
+  mirrored networking (`networkingMode=mirrored` in `.wslconfig`) and refuses NAT mode with
+  `setup_required`.
 - Node.js 24.2 or newer. A checkout runs the TypeScript sources through Node's type stripping. Node
   refuses to strip types under `node_modules`, so the package ships JavaScript compiled into `dist/`.
 - Google Chrome installed in the usual place: on Windows, for WSL
@@ -168,17 +171,29 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   its session's next command runs. The daemon asks Chrome for its version every 30 s. After 3 checks
   in a row go unanswered, the daemon restarts. When a command gets no answer at all, the CLI sends
   the daemon a status request. If that also goes unanswered for 5 s, the CLI kills the daemon and its
-  Chrome. The next command starts a new daemon. Under WSL, the Windows Chrome may outlive that kill.
+  Chrome. The next command starts a new daemon. A CLI in WSL leaves a stuck daemon on Windows alone;
+  a CLI on Windows ends it. With the daemon inside WSL, the Windows Chrome may outlive that kill.
 - **Tab groups.** Each session's tabs sit in a Chrome tab group titled with the session name, so you
   can see which agent owns which tabs. `session label "checkout flow"` makes the title
   `agent-1: checkout flow`. The colour comes from the name. The daemon loads a small bundled extension
   over its launch pipe (`--enable-unsafe-extension-debugging`, no port) to do this; it injects nothing
   into pages and shows in `chrome://extensions`. Isolated sessions stay ungrouped, because Chrome keeps
   their browser context out of reach of extensions.
-- **WSL.** The daemon runs in WSL and Chrome runs on Windows, where you can see it. Playwright talks to
-  Chrome over two pipes on fds 3 and 4, and WSL interop passes only stdin, stdout and stderr to a
-  Windows program. So Playwright launches a relay, which runs Windows PowerShell with fd 3 as stdin
-  and fd 4 as stdout; PowerShell starts `chrome.exe` on anonymous pipes
+- **Windows.** The daemon listens on a named pipe, `\\.\pipe\patchrome-<hash>-daemon`, where the hash
+  is of the profile folder. Windows lets other accounts read a pipe but not write to it, so only its
+  owner can send a command.
+- **WSL.** The daemon and Chrome both run on Windows, so agents in WSL and on Windows share one
+  daemon, one Chrome and its logins. The CLI in WSL stays a Linux program. WSL interop passes only
+  stdin, stdout and stderr to a Windows program, so the CLI starts `node.exe` with a short relay that
+  joins the two to the daemon's pipe. No port opens. To start the daemon, the CLI runs the Windows
+  patchrome of its own release through `npx`; `PATCHROME_WINDOWS_CLI` names a checkout's
+  `bin\patchrome.js` instead. The daemon's files stay on the Windows disk, under
+  `%USERPROFILE%\.cache\patchrome`, and the CLI reads them through `/mnt/c`. File arguments go to the
+  daemon as Windows paths, and the paths it answers with come back as WSL paths.
+- **WSL with the daemon inside WSL.** `PATCHROME_DAEMON_HOST=wsl` or a `PATCHROME_HOME` selects this.
+  The daemon runs in WSL and Chrome runs on Windows, with logins of its own. Playwright talks to
+  Chrome over two pipes on fds 3 and 4, which WSL interop does not pass. So Playwright launches a relay,
+  which runs Windows PowerShell with fd 3 as stdin and fd 4 as stdout; PowerShell starts `chrome.exe` on anonymous pipes
   (`--remote-debugging-io-pipes`) and copies bytes both ways. No port opens. The relay rewrites the two
   requests that name files, the download folder and files set on an `<input type=file>`, from Linux
   paths to Windows ones. Each profile's Chrome
@@ -477,7 +492,7 @@ sign the other machine out.
 one prompt at a time and refuses the copy with `copy_denied` when the person cancels or a minute passes.
 
 - **macOS:** Touch ID, or the account password on a Mac without it, through LocalAuthentication.
-- **WSL:** Windows Hello, through `powershell.exe`. Without Hello set up, copies are refused.
+- **Windows and WSL:** Windows Hello, through `powershell.exe`. Without Hello set up, copies are refused.
 - **Linux:** no prompt a script cannot click exists, so copies go through on the audit record and a
   `notify-send` notification alone, logged as `unprompted`. Without `notify-send` (the `libnotify-bin`
   package on Debian and Ubuntu), the notification only reaches the daemon log.
@@ -686,6 +701,7 @@ says when the running version and this patchrome's version differ. The extension
 - **M5, scripting** (done): locators, `--inline` and `--out`, `network get --url`, `pipe`, session
   history with refs rewritten as locators, the Node library, and examples in sh, Python, Node and Go.
 - **WSL** (done): the Windows Chrome through a pipe relay, and `state import` from it.
+- **Windows** (done): the stealth and debug profiles on a named pipe, and one daemon shared with WSL.
 - **Proxies** (done): HTTPS and HTTP proxies with passwords, host rules through a bundled extension, `proxy test`.
 - **Personal profile** (done): your own Chrome through an extension, `adopt` and `release` for tabs you opened,
   blocked sites and Pause.

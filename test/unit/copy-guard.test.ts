@@ -247,7 +247,8 @@ describe("approval settings and platforms", () => {
     expect(detectHostPlatform("linux", { WSL_DISTRO_NAME: "Ubuntu" }, () => "")).toBe("wsl");
     expect(detectHostPlatform("linux", {}, () => "Linux version 6.6.87.2-microsoft-standard-WSL2")).toBe("wsl");
     expect(detectHostPlatform("linux", {}, () => "Linux version 6.8.0-45-generic")).toBe("linux");
-    expect(detectHostPlatform("win32", {}, () => "")).toBe("unsupported");
+    expect(detectHostPlatform("win32", {}, () => "")).toBe("windows");
+    expect(detectHostPlatform("freebsd", {}, () => "")).toBe("unsupported");
   });
 
   it("lets a copy through on a platform without a prompt, recording and announcing why", async () => {

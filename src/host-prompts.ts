@@ -40,7 +40,9 @@ export function hostPromptsFor(
   switch (platform) {
     case "macos":
       return macosPrompts(macosBundlesDir, log);
+    // Both reach Windows Hello through powershell.exe, which is on PATH on Windows as it is under WSL interop.
     case "wsl":
+    case "windows":
       return wslPrompts;
     case "linux":
       return linuxPrompts(log);

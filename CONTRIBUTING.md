@@ -2,7 +2,7 @@
 
 ## Setup
 
-Requires macOS, desktop Linux or WSL (with Chrome installed on Windows), Node.js 24.2 or newer (see `.node-version`) and Google Chrome.
+Requires macOS, desktop Linux, Windows or WSL (with Chrome and Node.js installed on Windows), Node.js 24.2 or newer (see `.node-version`) and Google Chrome.
 
 ```bash
 npm install

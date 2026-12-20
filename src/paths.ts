@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import { chmod, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 import { CommandError } from "./protocol.ts";
+import { isDaemonOnWindowsFrom, windowsCacheRootsFrom } from "./wsl-windows-daemon.ts";
 
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // macOS caps a unix socket path at 104 bytes including the terminating NUL.
@@ -13,8 +16,11 @@ export function isValidName(name: string): boolean {
   return namePattern.test(name);
 }
 
+// On WSL with the daemon on Windows, the files are the Windows daemon's own, read through the drive mount.
 export function cacheRoot(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PATCHROME_HOME ?? join(homedir(), ".cache", "patchrome");
+  if (env.PATCHROME_HOME !== undefined) return env.PATCHROME_HOME;
+  if (isDaemonOnWindowsFrom(env)) return windowsCacheRootsFrom(env).mountedCacheRoot;
+  return join(homedir(), ".cache", "patchrome");
 }
 
 // One log for every profile, so a copy from one profile into another shows up in one place.
@@ -78,10 +84,44 @@ export interface ProfilePaths {
   proxySecretsPath: string;
 }
 
-export function profilePaths(profile: string, env: NodeJS.ProcessEnv = process.env): ProfilePaths {
+const namedPipePrefix = "\\\\.\\pipe\\";
+
+export function isNamedPipe(socketPath: string): boolean {
+  return socketPath.startsWith(namedPipePrefix);
+}
+
+// Windows has no socket files: Node listens on a named pipe there, and every pipe on the machine shares one
+// namespace. The folder's hash keeps two cache roots, and two people on one machine, on different pipes.
+// Windows lets other accounts read a pipe but not write to it, so only its owner can send a command.
+function daemonSocketPathIn(profileDir: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return join(profileDir, "daemon.sock");
+  const folderHash = createHash("sha256").update(profileDir.toLowerCase()).digest("hex").slice(0, 16);
+  return `${namedPipePrefix}patchrome-${folderHash}-daemon`;
+}
+
+// A socket file outlives its listener, so the next daemon removes it before listening. A named pipe goes with
+// its listener, and Windows refuses to delete one by path.
+export async function removeSocketFile(socketPath: string): Promise<void> {
+  if (isNamedPipe(socketPath)) return;
+  await rm(socketPath, { force: true });
+}
+
+export async function restrictSocketFileToOwner(socketPath: string): Promise<void> {
+  if (isNamedPipe(socketPath)) return;
+  await chmod(socketPath, 0o600);
+}
+
+export function profilePaths(
+  profile: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): ProfilePaths {
   const profileDir = join(cacheRoot(env), profile);
-  const socketPath = join(profileDir, "daemon.sock");
-  if (Buffer.byteLength(socketPath) > maxSocketPathBytes) {
+  // The pipe is named after the folder as the daemon on Windows spells it, not after its mount in WSL.
+  const socketPath = isDaemonOnWindowsFrom(env)
+    ? daemonSocketPathIn(win32.join(windowsCacheRootsFrom(env).windowsCacheRoot, profile), "win32")
+    : daemonSocketPathIn(profileDir, platform);
+  if (!isNamedPipe(socketPath) && Buffer.byteLength(socketPath) > maxSocketPathBytes) {
     throw new CommandError(
       "bad_args",
       `socket path ${socketPath} is over ${maxSocketPathBytes} bytes`,

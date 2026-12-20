@@ -43,7 +43,7 @@ machine out anyway; then a person runs `login` there.
 ## Approvals
 
 `state import`, `state load` and `state export` wait up to a minute for the user to approve with Touch ID (Windows
-Hello on WSL). Tell the user a prompt is coming before you run one. `copy_denied` means they refused:
+Hello on Windows and WSL). Tell the user a prompt is coming before you run one. `copy_denied` means they refused:
 do not retry, and never copy cookies or profile files another way. On desktop Linux there is no such
 prompt, so the copy runs unasked and only shows the user a notification: say what you are copying and
 why before you run it. `audit` lists past copies.
