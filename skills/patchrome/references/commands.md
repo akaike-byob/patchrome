@@ -139,7 +139,8 @@ Rules apply to every session in the profile; change them only when the user asks
 
 The user's own Chrome, with the logins it already has. Add `--profile personal` to every call. Use it only when
 the user asks for their own browser or accounts. It needs the extension: `setup_required` means the user must
-run `patchrome extension install`.
+run `patchrome extension install` in their own terminal, not you: on Windows an agent's shell may write to a private copy
+of the registry that Chrome cannot see. Installed and still not connected: the user quits Chrome fully and reopens it.
 
 | Command | Does |
 |---|---|
