@@ -865,6 +865,7 @@ export async function localActionData(
                   : "the folder path is on the clipboard: in the file dialog press Cmd+Shift+G, paste, Enter",
               ]
             : []),
+          "already loaded but not linked? quit Chrome fully and reopen it",
           "then run `patchrome extension status`; after a patchrome upgrade run `patchrome extension update`",
         ],
         fields: { ...install, isPathCopied },
@@ -892,10 +893,14 @@ export async function localActionData(
     case "extension-status": {
       const status = await readExtensionStatus();
       const lines = !status.isInstalled
-        ? ["not installed: run `patchrome extension install`"]
+        ? [
+            status.installedVersion !== undefined && !status.isBridgeRegistered
+              ? "not registered: Chrome cannot find the bridge; run `patchrome extension install`, then quit Chrome fully and reopen it"
+              : "not installed: run `patchrome extension install`",
+          ]
         : [
             status.runningVersion === undefined
-              ? `not connected: start Chrome, and load ${status.extensionDir} in chrome://extensions if patchrome is not listed there`
+              ? `not connected: start Chrome, and load ${status.extensionDir} in chrome://extensions if patchrome is not listed there; if it is listed, quit Chrome fully and reopen it`
               : `connected: Chrome runs extension ${status.runningVersion}`,
             `installed: extension ${status.installedVersion ?? "unknown"} in ${status.extensionDir}`,
             ...(status.installedVersion === status.packagedVersion &&

@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { detectHostPlatform } from "./host-platform.ts";
+import { encodedPowerShell } from "./host-prompts-wsl.ts";
 import { bridgePathsFrom, isSocketListening, type BridgePaths } from "./paths.ts";
+import { CommandError } from "./protocol.ts";
 
 // src/ and dist/ both sit one level below the package root, next to extension/.
 const packagedExtensionDir = fileURLToPath(new URL("../extension/personal", import.meta.url));
@@ -30,16 +32,49 @@ function hostManifestPathFrom(env: NodeJS.ProcessEnv): string {
   return join(chromeUserDataDirFrom(env), "NativeMessagingHosts", `${bridgeHostName}.json`);
 }
 
-const hostRegistryKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${bridgeHostName}`;
+const hostRegistrySubKey = `Software\\Google\\Chrome\\NativeMessagingHosts\\${bridgeHostName}`;
+const hostRegistryKey = `HKCU\\${hostRegistrySubKey}`;
+const registryReadTimeoutMs = 15_000;
 
-// HKCU needs no administrator, and the key holds only the manifest's path.
+// HKCU needs no administrator, and the key holds only the manifest's path. A Windows app package, such as the
+// Claude desktop app, gives the shells it starts a private copy of HKCU, so `reg add` can succeed there while
+// Chrome sees nothing.
 async function registerHostOnWindows(hostManifestPath: string): Promise<void> {
   await runProgram("reg.exe", ["add", hostRegistryKey, "/ve", "/t", "REG_SZ", "/d", hostManifestPath, "/f"], {
     windowsHide: true,
   });
+  if (await isHostRegisteredOnWindows(hostManifestPath)) return;
+  throw new CommandError(
+    "setup_required",
+    "Chrome cannot see the bridge's registry key: this shell writes to a private copy of the registry",
+    "run `patchrome extension install` in a terminal opened from the Start menu, then quit Chrome fully and reopen it",
+  );
 }
 
+// WMI's registry provider runs outside any app package, so it reads the registry Chrome reads.
+const readHostKeyScript = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$hkeyUsers = [uint32]2147483651
+$answer = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{
+  hDefKey = $hkeyUsers; sSubKeyName = "$sid\\${hostRegistrySubKey}"; sValueName = ''
+}
+[Console]::Out.Write($answer.sValue)
+`;
+
 async function isHostRegisteredOnWindows(hostManifestPath: string): Promise<boolean> {
+  const registeredPath = await runProgram(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedPowerShell(readHostKeyScript)],
+    { windowsHide: true, timeout: registryReadTimeoutMs },
+  ).then(
+    ({ stdout }) => stdout.trim(),
+    () => undefined,
+  );
+  if (registeredPath !== undefined) return registeredPath === hostManifestPath;
+  // WMI is off or blocked on this machine: the direct read is right everywhere but inside an app package.
   return runProgram("reg.exe", ["query", hostRegistryKey, "/ve"], { windowsHide: true }).then(
     ({ stdout }) => stdout.includes(hostManifestPath),
     () => false,
@@ -198,6 +233,8 @@ export async function openChromeExtensionsPage(extensionDir: string): Promise<{ 
 
 export interface ExtensionStatus {
   isInstalled: boolean;
+  // Whether Chrome can find the bridge: a registry key on Windows, the host manifest file elsewhere.
+  isBridgeRegistered: boolean;
   // True while Chrome runs with the extension on: the bridge exists only then.
   isConnected: boolean;
   installedVersion: string | undefined;
@@ -220,12 +257,12 @@ export async function readExtensionStatus(env: NodeJS.ProcessEnv = process.env):
     (manifest) => manifest.version,
     () => undefined,
   );
+  const isBridgeRegistered =
+    (await exists(hostManifestPath)) &&
+    (process.platform !== "win32" || (await isHostRegisteredOnWindows(hostManifestPath)));
   return {
-    isInstalled:
-      installedVersion !== undefined &&
-      (await exists(hostManifestPath)) &&
-      (await exists(paths.launcherPath)) &&
-      (process.platform !== "win32" || (await isHostRegisteredOnWindows(hostManifestPath))),
+    isInstalled: installedVersion !== undefined && isBridgeRegistered && (await exists(paths.launcherPath)),
+    isBridgeRegistered,
     isConnected: await isSocketListening(paths.socketPath),
     installedVersion,
     runningVersion: (await runningExtension(env))?.extensionVersion,

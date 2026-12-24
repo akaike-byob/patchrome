@@ -81,7 +81,7 @@ const browserTargetInfo: TargetInfo = {
 };
 
 export const extensionSetupHint =
-  "run `patchrome extension install`, load the folder it prints in chrome://extensions, and keep Chrome open";
+  "run `patchrome extension install`, load the folder it prints in chrome://extensions, and keep Chrome open; already loaded? quit Chrome fully and reopen it";
 
 export class CdpRelay {
   #bridge: Socket;

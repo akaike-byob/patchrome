@@ -719,8 +719,11 @@ patchrome config unset default-profile           # back to stealth
 ```
 
 On Windows the bridge's launcher is a batch file, and `extension install` names it to Chrome with a key under
-`HKCU\Software\Google\Chrome\NativeMessagingHosts`, which needs no administrator. The bridge and the relay
-listen on named pipes. On WSL the three `extension` commands run on the Windows patchrome, since the extension
+`HKCU\Software\Google\Chrome\NativeMessagingHosts`, which needs no administrator. A shell inside a
+Windows app package, such as the Claude desktop app, may write to a private copy of the registry that Chrome
+cannot see: `extension install` then fails with `setup_required`, and you run it in a terminal opened from the
+Start menu. If the popup says Not linked after an install, quit Chrome fully and reopen it. The bridge and the
+relay listen on named pipes. On WSL the three `extension` commands run on the Windows patchrome, since the extension
 lives in the Windows Chrome; with the daemon inside WSL a personal profile is not available.
 
 After a patchrome upgrade, run `patchrome extension update`: it copies the new files
