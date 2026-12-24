@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliOptions } from "./cli-options.ts";
+import { pointerLookFrom, pointerLooks } from "./pointer-mark.ts";
 import { currentBuildId } from "./build-id.ts";
 import { DaemonConnection, noDaemonRunningPrefix } from "./client.ts";
 import { zshCompletionScript } from "./completions.ts";
@@ -66,6 +67,11 @@ waiting and watching
 
 acting
   click <ref> | <element> | --at <x>,<y>          gives up after 10 s unless --timeout-ms says otherwise
+        [--button left|right|middle] [--double] [--hold shift,control,alt,meta,primary]
+  hover <ref> | <element> | --at <x>,<y>          moves the tab's own pointer there; your cursor stays put
+  drag <ref> | <element> | --at <x>,<y>  --to <x>,<y>|<ref>  [--button ...] [--hold ...]
+  scroll up|down|left|right [<px>] [--ref <ref> | <element> | --at <x>,<y>] [--hold ...]
+        wheel under the pointer, 400 px unless given; $PATCHROME_POINTER=rich|plain|hidden draws the pointer
   fill <ref> <text> | fill <element> <text>
   type <text>
   press <key>
@@ -189,6 +195,13 @@ export function parseCli(
   });
 
   const profile = values.profile ?? env.PATCHROME_PROFILE ?? defaultProfileFrom(env) ?? "stealth";
+  // The daemon takes this from the environment of the command that starts it, so a bad value is refused here.
+  if (pointerLookFrom(env) === undefined)
+    throw new CommandError(
+      "bad_args",
+      `PATCHROME_POINTER must be one of ${pointerLooks.join(", ")}, got ${env.PATCHROME_POINTER}`,
+      "it takes effect when the daemon starts: set it, then run `patchrome daemon stop`",
+    );
   if (!isValidName(profile))
     throw new CommandError("bad_args", `invalid profile name ${profile}`, "use letters, digits, dot, dash, underscore");
   const [verb, ...rest] = positionals;
@@ -205,7 +218,7 @@ export function parseCli(
         ? 120_000
         : // An element that is not there after 10 s does not turn up at 30 s; the agent learns of a wrong
           // target three times sooner.
-          verb === "click" || verb === "fill"
+          verb === "click" || verb === "fill" || verb === "hover" || verb === "drag" || verb === "scroll"
           ? 10_000
           : 30_000;
   const timeoutMs = values["timeout-ms"] === undefined ? defaultTimeoutMs : Number(values["timeout-ms"]);
@@ -238,6 +251,14 @@ export function parseCli(
     frame: values.frame,
   };
   const hasLocator = [values.selector, values.role, values.label, values.text].some((value) => value !== undefined);
+  // The pointer flags mean something on some verbs only; elsewhere one would be dropped without a word.
+  const pointerFlags = { button: values.button, hold: values.hold, to: values.to, double: values.double || undefined };
+  const refuseUnusedPointerFlags = (...used: (keyof typeof pointerFlags)[]) => {
+    const stray = (Object.keys(pointerFlags) as (keyof typeof pointerFlags)[]).find(
+      (name) => pointerFlags[name] !== undefined && !used.includes(name),
+    );
+    if (stray !== undefined) throw new CommandError("bad_args", `${verb} takes no --${stray}`);
+  };
   const refuseExtra = (allowed: number) => {
     if (rest.length > allowed)
       throw new CommandError("bad_args", `${verb} takes at most ${allowed} arguments, got ${rest.length}`);
@@ -333,12 +354,57 @@ export function parseCli(
     }
     case "click":
       refuseExtra(1);
+      refuseUnusedPointerFlags("button", "hold", "double");
       command = "click";
+      if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
+      args = {
+        ...element,
+        ref: rest[0] ?? values.ref,
+        at: values.at,
+        button: values.button,
+        double: values.double,
+        hold: values.hold,
+      };
+      break;
+    case "hover":
+      refuseExtra(1);
+      refuseUnusedPointerFlags();
+      command = "hover";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
       args = { ...element, ref: rest[0] ?? values.ref, at: values.at };
       break;
+    case "drag":
+      refuseExtra(1);
+      refuseUnusedPointerFlags("button", "hold", "to");
+      command = "drag";
+      if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
+      if (values.to === undefined)
+        throw new CommandError("bad_args", "drag needs --to <x>,<y> or --to <ref>", "for example --to 480,300");
+      args = {
+        ...element,
+        ref: rest[0] ?? values.ref,
+        at: values.at,
+        to: values.to,
+        button: values.button,
+        hold: values.hold,
+      };
+      break;
+    case "scroll":
+      // The ref goes in --ref: the positionals are the direction and the distance.
+      refuseExtra(2);
+      refuseUnusedPointerFlags("hold");
+      command = "scroll";
+      args = {
+        ...element,
+        at: values.at,
+        direction: need(0, "up|down|left|right"),
+        distancePx: rest[1],
+        hold: values.hold,
+      };
+      break;
     case "fill":
       // With a locator flag the only positional is the text.
+      refuseUnusedPointerFlags();
       command = "fill";
       if (hasLocator) {
         refuseExtra(1);

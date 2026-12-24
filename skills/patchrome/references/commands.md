@@ -53,7 +53,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 |---|---|
 | `snapshot [--inline \| --out <file>]` | accessibility tree with refs, iframes included; `--inline` only for small pages |
 | `text [<element>] [--inline \| --out <file>]` | visible text of the page or one element |
-| `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file |
+| `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file; without `--full` or an element, one image pixel is one `--at` pixel |
 | `eval <js> [--main-world] [--inline \| --out <file>]` | JS expression, prints JSON; `--json` puts it under `value` |
 | `eval --file <script.js>`, `eval -` | the script from a file or stdin, so shell quoting cannot break it |
 | `extract <schema> [<element>] [--inline \| --out <file>]` | CSS selectors to JSON rows: `{"rows": "li.item", "fields": {"name": "h2", "url": {"selector": "a", "attr": "href"}}}` |
@@ -67,11 +67,21 @@ first, `--frame <iframe-css>` looks inside that iframe.
 |---|---|
 | `click <ref> \| <element>` | click; gives up after 10 s and says if the target is missing, hidden, disabled or covered, and names what covers it |
 | `click --at <x>,<y>` | trusted click at viewport pixels read off a screenshot |
+| `click ... [--double] [--button right\|middle] [--hold shift,primary]` | double click, context menu, or a click with keys held: `--hold shift` extends a selection, `--hold primary` adds to it (Command on a Mac, Control on Windows and Linux) |
+| `hover <ref> \| <element> \| --at <x>,<y>` | move the tab's pointer there and leave it: opens hover menus and tooltips |
+| `drag <ref> \| <element> \| --at <x>,<y> --to <x>,<y> \| <ref>` | press, travel, release; both ends must show at once; `--hold` and `--button` as on click |
+| `scroll up\|down\|left\|right [<px>] [--ref <ref> \| <element> \| --at <x>,<y>] [--hold <keys>]` | wheel over the target, or where the pointer rests; 400 px unless given; off a Mac it rounds to 100 px notches, and the reply states the distance turned; `--hold control` zooms a canvas |
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
 | `challenge [--handoff]` | CAPTCHA state (`none`, `pending`, `solved`); `--handoff` raises the tab for the user |
+
+The pointer belongs to the tab: it never moves the user's cursor and works in a background tab. The user
+sees it as a small glowing dart with a ring on each press; `screenshot` leaves it out. It travels
+a curved path at a hand's pace, so a pointer command takes 0.5 to 2 s and a drag up to 3 s. In a stealth
+or personal profile a ref or locator `click` moves the pointer onto the element the same way first. A
+`press` takes 0.1 s, so use a ref, a locator or a key where one does the job.
 
 ## Waiting and watching
 

@@ -43,7 +43,7 @@ Your own localhost app: add `--profile debug` to every call; `console`, `errors`
 | A repeatable script, `session history`, `pipe`, the Node library, sh/Python/Go callers | [scripting.md](references/scripting.md) |
 | A site needs sign-in: `login`, `state import`, `state save`/`load`, a separate account | [logins.md](references/logins.md) |
 | Proxies: `proxy add`, `proxy rule`, `proxy test` | [proxies.md](references/proxies.md) |
-| iframes, closed shadow roots, canvas, CAPTCHAs, bot-wall interstitials | [hard-pages.md](references/hard-pages.md) |
+| iframes, shadow roots, CAPTCHAs, bot walls, canvas, `hover`, `drag` | [hard-pages.md](references/hard-pages.md) |
 | Debugging your own app: console, page errors, traces, CDP | [debugging.md](references/debugging.md) |
 
 ## Rules
