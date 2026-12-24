@@ -48,6 +48,9 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "switch":
     case "close":
     case "click":
+    case "hover":
+    case "drag":
+    case "scroll":
     case "fill":
     case "type":
     case "press":
@@ -177,6 +180,12 @@ export function replayStep(
       if (positionals.some((token) => /^t\d+$/.test(token.value)))
         notes.push("tab ids from the recording can differ on replay");
       break;
+    case "drag": {
+      const destination = valueOf("to");
+      if (destination?.kind === "option" && /^@?(?:f\d+)?e\d+$/.test(destination.value ?? ""))
+        notes.push("--to is a ref from the recording; replace it with a point");
+      break;
+    }
     case "login":
       notes.push("waits for a person to sign in");
       break;

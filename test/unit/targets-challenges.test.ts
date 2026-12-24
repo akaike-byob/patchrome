@@ -18,7 +18,9 @@ describe("parseTarget", () => {
     expect(() => parseTarget({ ref: "@e3", frame: "iframe" }, { allowsPoint: true })).toThrow(
       "--frame goes with --role, --text, --label or --selector",
     );
-    expect(() => parseTarget({ at: "1,1" }, { allowsPoint: false })).toThrow("--at works with click only");
+    expect(() => parseTarget({ at: "1,1" }, { allowsPoint: false })).toThrow(
+      "--at works with click, hover, drag and scroll only",
+    );
     expect(() => parseTarget({ at: "1;1" }, { allowsPoint: true })).toThrow("--at takes <x>,<y>");
   });
 

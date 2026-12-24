@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { currentBuildId, isNewerBuild } from "./build-id.ts";
 import { CopyGuard, type HostPrompts } from "./copy-guard.ts";
+import { pointerLookFrom, pointerLooks } from "./pointer-mark.ts";
 import { settleWithin } from "./deadline.ts";
 import { detectHostPlatform } from "./host-platform.ts";
 import { hostPromptsFor } from "./host-prompts.ts";
@@ -339,7 +340,14 @@ export async function runDaemon(
     idleTimer = setTimeout(() => void shutdown(`idle for ${idleMs} ms`), idleMs);
   };
 
+  const pointerLook = pointerLookFrom(process.env);
+  if (pointerLook === undefined)
+    throw new Error(
+      `PATCHROME_POINTER must be one of ${pointerLooks.join(", ")}, got ${process.env.PATCHROME_POINTER}`,
+    );
   const ctx: CommandContext = {
+    pointerLook,
+    log,
     engine,
     registry,
     network,

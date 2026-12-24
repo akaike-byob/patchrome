@@ -1,4 +1,5 @@
 import type { Locator, Page } from "patchright";
+import { parseViewportPoint } from "./pointer.ts";
 import { CommandError, type CommandArgs } from "./protocol.ts";
 
 // Roles Playwright's getByRole accepts, which are also the roles a snapshot line starts with.
@@ -115,6 +116,9 @@ export type Target = { kind: "ref"; ref: string } | ElementLocator | { kind: "po
 const targetHint =
   "pass a ref from the latest snapshot, --role <role> [--name <name>], --text <text>, --label <text>, --selector <css>, or --at <x>,<y>";
 const locatorKinds = ["selector", "role", "text", "label"] as const;
+// Every flag that names or narrows a target. A command with an optional target looks for any of them, so a
+// stray --nth or --frame is refused and not dropped.
+export const targetFlagNames = ["ref", "at", ...locatorKinds, "frame", "nth", "name", "exact"] as const;
 
 export function parseTarget(args: CommandArgs, { allowsPoint }: { allowsPoint: boolean }): Target {
   const ref = typeof args.ref === "string" ? args.ref : undefined;
@@ -135,13 +139,10 @@ export function parseTarget(args: CommandArgs, { allowsPoint }: { allowsPoint: b
   if (!allowsPoint)
     throw new CommandError(
       "bad_args",
-      "--at works with click only",
+      "--at works with click, hover, drag and scroll only",
       "click the field with --at first, then run `patchrome type <text>`",
     );
-  const match = at.match(/^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
-  if (!match?.[1] || !match[2])
-    throw new CommandError("bad_args", `--at takes <x>,<y> in viewport pixels, got ${at}`, "for example --at 120,340");
-  return { kind: "point", x: Number(match[1]), y: Number(match[2]) };
+  return { kind: "point", ...parseViewportPoint(at, "--at") };
 }
 
 // Reads one of --selector, --role, --text, --label with --name, --exact, --nth and --frame. Undefined when
@@ -257,12 +258,7 @@ export function describeElementLocator(target: ElementLocator): string {
   return `${what}${target.nth === undefined ? "" : ` #${target.nth}`}${target.frame === undefined ? "" : ` in ${target.frame}`}`;
 }
 
-// A person's pointer travels to the spot, and their keys land tens of milliseconds apart.
-export async function clickPoint(page: Page, x: number, y: number): Promise<void> {
-  await page.mouse.move(x, y, { steps: 12 });
-  await page.mouse.click(x, y, { delay: jitterMs(40, 110) });
-}
-
+// A person's keys land tens of milliseconds apart.
 export async function typeLikeAPerson(page: Page, text: string): Promise<void> {
   for (const character of text) {
     await page.keyboard.type(character);

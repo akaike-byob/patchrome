@@ -70,7 +70,39 @@ import type { RouteRule, RouteTable } from "./routes.ts";
 import { z } from "zod";
 import { parseJsonInput } from "./validate.ts";
 import { describeDialog, dialogOpenError, type SavedSession, type SessionRegistry, type Tab } from "./sessions.ts";
-import { clickPoint, describeTarget, elementLocator, parseTarget, typeLikeAPerson, type Target } from "./targets.ts";
+import {
+  aimPointInBox,
+  boxWidthPx,
+  clickPoint,
+  describePoint,
+  dragBetween,
+  gesturesSettled,
+  hoverPoint,
+  keyName,
+  longestScrollPx,
+  noteViewport,
+  notePointerAt,
+  parseDragDestination,
+  parseHeldKeys,
+  parseMouseButton,
+  parseScrollDirection,
+  pointerPosition,
+  pressHoldMs,
+  shortestDragPx,
+  showClick,
+  wheelBy,
+  type ViewportPoint,
+} from "./pointer.ts";
+import { showPointer, withPointerOutOfPicture, type PointerLook } from "./pointer-mark.ts";
+import { settleWithin } from "./deadline.ts";
+import {
+  describeTarget,
+  elementLocator,
+  parseTarget,
+  targetFlagNames,
+  typeLikeAPerson,
+  type Target,
+} from "./targets.ts";
 import { describeWaitCondition, parseWaitCondition, waitForCondition } from "./wait.ts";
 
 // Output past this size goes to a file in the session folder, and stdout carries the path.
@@ -97,6 +129,9 @@ export interface CommandContext {
   startedAtMs: number;
   requestShutdown: () => void;
   // Regroups the session's tabs under its current title; resolves once every queued regroup has run.
+  // How the person watching sees a tab's pointer, read from PATCHROME_POINTER when the daemon starts.
+  pointerLook: PointerLook;
+  log: (line: string) => void;
   regroupTabs: (session: string) => Promise<void>;
   // Sessions saved before a daemon restart that no command has reopened yet.
   savedSessionNames: () => string[];
@@ -261,15 +296,102 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     case "click": {
       const tab = ctx.registry.currentTab(session);
       const target = parseTarget(args, { allowsPoint: true });
+      const button = parseMouseButton(args.button);
+      const held = parseHeldKeys(args.hold);
+      const clickCount = args.double === true ? 2 : 1;
+      await startPointerMark(ctx, tab);
       if (target.kind === "point") {
-        await actOnTab(tab, () => clickPoint(tab.page, target.x, target.y));
+        const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
+        await actOnTab(tab, () => clickPoint(tab.page, aim.point, { button, heldKeys: held, clickCount }));
       } else {
         const locator = targetLocator(tab, target);
-        await actOnTab(tab, () =>
-          locator.click({ timeout: timeoutMs }).catch((err: unknown) => explainActionTimeout(err, locator, target)),
-        );
+        // A pointer that jumps onto an element and presses at once is what a script does. The pointer
+        // travels there first; Patchright then checks the element takes the click and presses where it stopped.
+        const approach = travelsBeforeClick(ctx.mode)
+          ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
+          : undefined;
+        await actOnTab(tab, async () => {
+          if (approach !== undefined) await hoverPoint(tab.page, approach.point, approach.widthPx);
+          await locator
+            .click({
+              timeout: timeoutMs,
+              button,
+              clickCount,
+              modifiers: held.map(keyName),
+              delay: pressHoldMs(),
+              ...(approach?.offsetInPaddingBox === undefined ? {} : { position: approach.offsetInPaddingBox }),
+            })
+            .catch((err: unknown) => explainActionTimeout(err, locator, target));
+          await notePointerAfterClick(tab, locator, approach);
+          showClick(tab.page, button, clickCount);
+        });
       }
-      return { ...(await describeTab(tab, `clicked ${describeTarget(target)}`)), replay: refReplay(tab, target) };
+      const how = `${clickCount === 2 ? "double-" : ""}${button === "left" ? "" : `${button}-`}clicked`;
+      return { ...(await describeTab(tab, `${how} ${describeTarget(target)}`)), replay: refReplay(tab, target) };
+    }
+    case "hover": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseTarget(args, { allowsPoint: true });
+      await startPointerMark(ctx, tab);
+      const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
+      await actOnTab(tab, () => hoverPoint(tab.page, aim.point, aim.widthPx));
+      return {
+        ...(await describeTab(tab, `hovered ${describeTarget(target)} at ${describePoint(aim.point)}`)),
+        replay: refReplay(tab, target),
+      };
+    }
+    case "drag": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseTarget(args, { allowsPoint: true });
+      const button = parseMouseButton(args.button);
+      const held = parseHeldKeys(args.hold);
+      const destination = parseDragDestination(requiredString(args, "to"));
+      await startPointerMark(ctx, tab);
+      await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
+      const to = (await aimAt(tab, destination, timeoutMs, { scrollsIntoView: true })).point;
+      // Bringing the destination into view can scroll the source away, so the source is aimed at again
+      // where it lies now, and refused if both ends do not show at once.
+      const from = await aimAt(tab, target, timeoutMs, { scrollsIntoView: false });
+      if (Math.hypot(to.x - from.point.x, to.y - from.point.y) < shortestDragPx)
+        throw new CommandError(
+          "bad_args",
+          `drag starts and ends at ${describePoint(to)}`,
+          "give two different points, or use click",
+        );
+      await actOnTab(tab, () => dragBetween(tab.page, from.point, to, { button, heldKeys: held }, from.widthPx));
+      return {
+        ...(await describeTab(tab, `dragged ${describePoint(from.point)} to ${describePoint(to)}`)),
+        replay: refReplay(tab, target),
+      };
+    }
+    case "scroll": {
+      const tab = ctx.registry.currentTab(session);
+      const direction = parseScrollDirection(args.direction);
+      const held = parseHeldKeys(args.hold);
+      const distancePx = parseScrollDistancePx(args.distancePx);
+      const isAimed = targetFlagNames.some((name) => args[name] !== undefined && args[name] !== false);
+      const target = isAimed ? parseTarget(args, { allowsPoint: true }) : undefined;
+      await startPointerMark(ctx, tab);
+      // The wheel scrolls whatever lies under the pointer, so a tab that has none yet gets one mid-page.
+      const aim =
+        target !== undefined
+          ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
+          : pointerPosition(tab.page) === undefined
+            ? { point: centreOf(await viewportSize(tab)), widthPx: undefined }
+            : undefined;
+      let turnedPx = 0;
+      await actOnTab(tab, async () => {
+        if (aim !== undefined) await hoverPoint(tab.page, aim.point, aim.widthPx);
+        turnedPx = await wheelBy(tab.page, direction, distancePx, held);
+      });
+      const over = pointerPosition(tab.page);
+      return {
+        ...(await describeTab(
+          tab,
+          `scrolled ${direction} ${turnedPx} px${over === undefined ? "" : ` at ${describePoint(over)}`}`,
+        )),
+        replay: optionalRefReplay(tab, args),
+      };
     }
     case "fill": {
       const tab = ctx.registry.currentTab(session);
@@ -363,9 +485,12 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const tab = ctx.registry.currentTab(session);
       const element = optionalElement(tab, args);
       const image = await guardTab(tab, () =>
-        element === undefined
-          ? tab.page.screenshot({ fullPage: args.full === true, timeout: timeoutMs })
-          : element.screenshot({ timeout: timeoutMs }),
+        withPointerOutOfPicture(tab.page, () =>
+          element === undefined
+            ? // One image pixel per CSS pixel, so a position read off the image is the point --at takes.
+              tab.page.screenshot({ fullPage: args.full === true, timeout: timeoutMs, scale: "css" })
+            : element.screenshot({ timeout: timeoutMs }),
+        ),
       );
       const path = await outputPath(ctx, session, args, `screenshot-${tab.id}`, "png");
       await writeFile(path, image);
@@ -1876,6 +2001,150 @@ async function onOriginWithoutSite<T>(
   }
 }
 
+const defaultScrollPx = 400;
+
+interface PointerAim {
+  point: ViewportPoint;
+  // A small target takes a slower approach. Undefined for a bare point, whose size nobody knows.
+  widthPx: number | undefined;
+  // The aim point counted from inside the element's border, which is where Patchright counts a click's
+  // position from. It stays right if the page shifts before the press.
+  offsetInPaddingBox?: ViewportPoint;
+}
+
+function parseScrollDistancePx(raw: CommandArgs[string]): number {
+  if (raw === undefined) return defaultScrollPx;
+  const distancePx = /^\d+$/.test(String(raw)) ? Number(raw) : 0;
+  if (distancePx < 1)
+    throw new CommandError(
+      "bad_args",
+      `scroll takes a distance in whole pixels from 1, got ${String(raw)}`,
+      /^@?(?:f\d+)?e\d+$/.test(String(raw)) ? `a ref goes in --ref: scroll down --ref ${String(raw)}` : undefined,
+    );
+  if (distancePx > longestScrollPx)
+    throw new CommandError(
+      "bad_args",
+      `scroll turns at most ${longestScrollPx} px in one command, got ${distancePx}`,
+      "press End, Home or PageDown for a long way, or scroll in steps",
+    );
+  return distancePx;
+}
+
+// Draws the pointer for the person watching. It must never hold a command up, so it gets a short time and a
+// tab it cannot draw on is left for the next command to try.
+async function startPointerMark(ctx: CommandContext, tab: Tab): Promise<void> {
+  await showPointer(
+    tab.page,
+    { look: ctx.pointerLook, report: (message) => ctx.log(`${tab.session} ${tab.id} ${message}`) },
+    () => ctx.engine.openCdpSession(tab.page),
+  );
+}
+
+// Where the pointer goes for a target. Pointer events reach only what the viewport shows, so a point or an
+// element outside it is refused here instead of sending a gesture that lands on nothing.
+async function aimAt(
+  tab: Tab,
+  target: Target,
+  timeoutMs: number,
+  { scrollsIntoView }: { scrollsIntoView: boolean },
+): Promise<PointerAim> {
+  const viewport = await viewportSize(tab);
+  noteViewport(tab.page, viewport);
+  if (target.kind === "point") {
+    if (target.x >= viewport.width || target.y >= viewport.height)
+      throw new CommandError(
+        "bad_args",
+        `${describePoint(target)} is outside the ${viewport.width}x${viewport.height} viewport`,
+        "scroll the spot into view, take a new screenshot and read the point off it",
+      );
+    return { point: target, widthPx: undefined };
+  }
+  const locator = targetLocator(tab, target);
+  const { box, borderPx } = await guardTab(tab, async () => {
+    if (scrollsIntoView)
+      await locator
+        .scrollIntoViewIfNeeded({ timeout: timeoutMs })
+        .catch((err: unknown) => explainActionTimeout(err, locator, target));
+    return {
+      box: await locator.boundingBox({ timeout: timeoutMs }),
+      borderPx: await locator.evaluate(
+        (element) => ({ x: element.clientLeft, y: element.clientTop }),
+        undefined,
+        { timeout: timeoutMs },
+        true,
+      ),
+    };
+  });
+  const shown =
+    box === null
+      ? undefined
+      : {
+          x: Math.max(0, box.x),
+          y: Math.max(0, box.y),
+          right: Math.min(viewport.width, box.x + box.width),
+          bottom: Math.min(viewport.height, box.y + box.height),
+        };
+  if (box === null || shown === undefined || shown.right - shown.x < 1 || shown.bottom - shown.y < 1)
+    throw new CommandError(
+      "bad_args",
+      `${describeTarget(target)} has no part inside the viewport`,
+      scrollsIntoView
+        ? "run `patchrome snapshot` to see what the page shows now, then act on a ref from it"
+        : "both ends of a drag must show at once: scroll so they do, or drag in two steps",
+    );
+  // An element taller or wider than the viewport is aimed at through the part that shows.
+  const shownBox = { x: shown.x, y: shown.y, width: shown.right - shown.x, height: shown.bottom - shown.y };
+  const point = aimPointInBox(shownBox);
+  return {
+    point,
+    widthPx: boxWidthPx(shownBox),
+    offsetInPaddingBox: { x: point.x - box.x - borderPx.x, y: point.y - box.y - borderPx.y },
+  };
+}
+
+// Patchright scrolls and measures for itself before it presses, so its press can land a little off the
+// approach point. The pointer's next path starts from where the press really was.
+async function notePointerAfterClick(tab: Tab, locator: Locator, approach: PointerAim | undefined): Promise<void> {
+  if (tab.openDialog !== undefined || tab.isClosed) return;
+  const box = await settleWithin(
+    locator.boundingBox({ timeout: afterClickReadMs }),
+    afterClickReadMs,
+    () => new Error("no answer in time"),
+  ).catch(() => null);
+  // The click often removes the element or leaves the page; the approach point stands then.
+  if (box === null) return;
+  const offset = approach?.offsetInPaddingBox;
+  notePointerAt(
+    tab.page,
+    offset === undefined
+      ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      : { x: box.x + offset.x, y: box.y + offset.y },
+  );
+}
+
+const afterClickReadMs = 500;
+
+async function viewportSize(tab: Tab): Promise<{ width: number; height: number }> {
+  return guardTab(tab, () =>
+    tab.page.evaluate(() => ({ width: innerWidth, height: innerHeight }), undefined, undefined, true),
+  );
+}
+
+function centreOf(viewport: { width: number; height: number }): ViewportPoint {
+  return { x: viewport.width / 2, y: viewport.height / 2 };
+}
+
+// On the person's own app in a debug profile nobody scores the pointer, and a test run wants the speed.
+function travelsBeforeClick(mode: ProfileMode): boolean {
+  switch (mode) {
+    case "stealth":
+    case "personal":
+      return true;
+    case "debug":
+      return false;
+  }
+}
+
 // A ref, or a locator from --role, --text, --label or --selector, for commands that act on one element.
 function targetLocator(tab: Tab, target: Exclude<Target, { kind: "point" }>): Locator {
   return target.kind === "ref" ? refLocator(tab, target.ref) : elementLocator(tab.page, target);
@@ -2035,6 +2304,7 @@ async function untilDialogOpens<T>(
 // exit code stays 0, which keeps the step in the session history and a replayed script running.
 async function actOnTab(tab: Tab, action: () => Promise<unknown>): Promise<void> {
   try {
+    await gesturesSettled(tab.page);
     await untilDialogOpens(tab, action());
   } catch (err) {
     throw tabError(tab, err);

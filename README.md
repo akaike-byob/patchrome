@@ -216,6 +216,10 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `click <ref>\|<element>`, `fill <ref>\|<element> <text>`, `press <key>` | act on the page; `<element>` is a locator, see [Scripting](#scripting) |
 | `click --selector <css> [--frame <iframe-css>]` | act on elements a snapshot cannot show: CSS pierces closed shadow roots |
 | `click --at <x>,<y>` | trusted click at viewport pixels, reaching any iframe under the point |
+| `click ... [--double] [--button right\|middle] [--hold shift,primary]` | double click, context menu, or a click with keys held |
+| `hover <ref>\|<element>\|--at <x>,<y>` | move the tab's own pointer there: it moves like a hand and never takes your cursor |
+| `drag <ref>\|<element>\|--at <x>,<y> --to <x>,<y>\|<ref>` | press, travel, release, for canvas apps; `--button` and `--hold` as on `click` |
+| `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
@@ -298,6 +302,37 @@ closed set:
 | `proxy_unreachable` | a proxy is down, has an invalid certificate, or refused the site | `patchrome proxy test <url>` |
 
 A stale ref fails at once. Plain Playwright would wait out the full timeout on it.
+
+### The pointer
+
+`click --at`, `hover`, `drag` and `scroll` move a pointer that belongs to the tab. It is sent through the
+DevTools protocol, so your own cursor stays where it is and the tab can sit in the background. The pointer
+travels a curved path at a hand's pace: most commands take 0.5 to 2 s and a drag up to 3 s. In a stealth or
+personal profile a ref or locator `click` travels to the element the same way before it presses.
+
+`scroll` turns the wheel as the system's own mouse does. A Mac sends a glide of small steps for the exact
+distance, at about 0.7 s per 1000 px. Windows and Linux send notches of 100 px, so a distance rounds to the
+nearest notch and `scroll down 40` turns 100 px. The reply states the distance turned.
+
+A plain `screenshot` is one image pixel per CSS pixel, so a point read off it is the `--at` point. A
+`--full` or element screenshot is not: its origin is not the viewport's.
+
+You see the pointer as a small glowing dart, with a ring on a click, two on a double click, a diamond on a
+right click, a trail on a drag and a chevron on a scroll. `screenshot` leaves it out. Set
+`PATCHROME_POINTER` where the daemon starts to change how it is drawn; a running daemon keeps the look it
+started with until `patchrome daemon stop`:
+
+| Value | Draws |
+|---|---|
+| `rich` (default) | the dart and its flourishes, through a style sheet Chrome's inspector injects on the root's `::before` and `::after`. The page gets no element, no listed style sheet, no image request, no animation event and no layout shift. A page that reads the computed style of its root's `::before` or `::after` can see it |
+| `plain` | a flat dart in Chrome's inspector overlay, outside the page altogether |
+| `hidden` | nothing |
+
+On a page that styles its root's `::before` or `::after` itself, or transforms its root, `rich` draws the
+`plain` dart for that page, so the page keeps its own look. Use `plain` on a site that fingerprints hard.
+
+`--hold primary` holds Command on a Mac and Control on Windows and Linux, so one script selects several
+things on each.
 
 ### Waiting for a page
 

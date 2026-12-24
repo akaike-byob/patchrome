@@ -41,6 +41,9 @@ _patchrome() {
     'wait:block until the page shows a condition'
     'watch:stream page events'
     'click:click a ref or locator'
+    'hover:move the pointer onto a ref, locator or point'
+    'drag:press, move and release the pointer'
+    'scroll:turn the wheel over a ref, locator or point'
     'fill:fill a ref or locator'
     'press:press a key'
     'type:type text into the focused element'
@@ -78,6 +81,10 @@ _patchrome() {
     '--frame[iframe CSS selector]:css:'
   )
 
+  local -a pointer_target_args
+  pointer_target_args=('--at[viewport point]:x,y:' '--ref[ref from the latest snapshot]:ref:')
+  local hold_arg='--hold[keys held meanwhile]:keys:_values -s , key shift control alt meta primary'
+
   _arguments -C \\
     '--profile[browser profile]:profile:' \\
     '--session[session name]:session:_patchrome_sessions' \\
@@ -112,7 +119,10 @@ _patchrome() {
         cdp) (( CURRENT == 2 )) && _values 'action' help ;;
         completions) _values 'shell' zsh ;;
         wait) _arguments $locator_args '--url[URL glob]:glob:' '--title[title text]:text:' '--gone[wait for it to go away]' '--load[load state]:state:(load domcontentloaded networkidle)' ;;
-        click) _arguments $locator_args '--at[viewport point]:x,y:' ;;
+        click) _arguments $locator_args $pointer_target_args '--button[mouse button]:button:(left right middle)' '--double[double click]' $hold_arg ;;
+        hover) _arguments $locator_args $pointer_target_args ;;
+        drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg ;;
+        scroll) _arguments $locator_args $pointer_target_args $hold_arg '1:direction:(up down left right)' '2:pixels:' ;;
         fill) _arguments $locator_args ;;
         text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
