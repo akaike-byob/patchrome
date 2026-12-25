@@ -8,6 +8,8 @@ const reconnectMs = 1000;
 const reloadDelayMs = 200;
 const workerStartedAtMs = Date.now();
 const approvalWindow = { width: 440, height: 300 };
+const alarmPeriodMinutes = 0.5;
+const maxRememberedGroups = 500;
 
 let bridge;
 let lastBridgeError;
@@ -19,6 +21,8 @@ const adoptedTabIds = new Set();
 const sessionByAdoptedTab = new Map();
 const piecesBySplitId = new Map();
 const pendingApprovals = new Map();
+// One write at a time, so two sessions grouping together both get remembered.
+let groupMemoryWrites = Promise.resolve();
 let nextApprovalId = 1;
 
 class Refusal extends Error {
@@ -276,9 +280,12 @@ async function letGoOfAdopted(tabId, reason) {
 }
 
 // Chrome saves every tab group and keeps it after its tabs close, so a tab leaves its group before it closes.
+// Each tab goes in its own call: Chrome refuses a whole list when one tab in it is already gone.
 async function closeTabs(tabIds) {
-  await chrome.tabs.ungroup(tabIds).catch(() => {});
-  await chrome.tabs.remove(tabIds);
+  await Promise.allSettled(tabIds.map((tabId) => chrome.tabs.ungroup(tabId)));
+  const removals = await Promise.allSettled(tabIds.map((tabId) => chrome.tabs.remove(tabId)));
+  const refused = removals.find(({ status }) => status === "rejected");
+  if (refused !== undefined) throw refused.reason;
 }
 
 // The daemon stopped, or the person paused: patchrome's tabs close and the person's tabs are handed back.
@@ -290,6 +297,7 @@ async function letGoOfEveryTab() {
 
 // A group cannot span windows, so each window gets one. A tab already in a group keeps that group.
 async function groupTabs(tabIds, title, color) {
+  await rememberGroup(title, color);
   const tabsByWindow = new Map();
   for (const tab of await Promise.all(tabIds.map((tabId) => chrome.tabs.get(tabId))))
     tabsByWindow.set(tab.windowId, [...(tabsByWindow.get(tab.windowId) ?? []), tab]);
@@ -300,6 +308,34 @@ async function groupTabs(tabIds, title, color) {
       ...(existingGroupId === undefined ? {} : { groupId: existingGroupId }),
     });
     await chrome.tabGroups.update(groupId, { title, color });
+  }
+}
+
+// Group ids change when Chrome restarts, so a group patchrome made is known by its title and colour.
+function rememberGroup(title, color) {
+  const remembered = groupMemoryWrites.then(async () => {
+    const { rememberedGroups } = await chrome.storage.local.get({ rememberedGroups: [] });
+    const last = rememberedGroups.at(-1);
+    if (last?.title === title && last.color === color) return;
+    const others = rememberedGroups.filter((group) => group.title !== title || group.color !== color);
+    await chrome.storage.local.set({
+      rememberedGroups: [...others, { title, color }].slice(-maxRememberedGroups),
+    });
+  });
+  groupMemoryWrites = remembered.catch(() => {});
+  return remembered;
+}
+
+// A patchrome group goes stale when the debugger lets go of its tabs, the worker restarts, or Chrome restores it
+// after a quit. Ungrouping deletes Chrome's saved copy too. The tabs stay open, since the person may be using them.
+async function dropStaleGroups() {
+  const { rememberedGroups } = await chrome.storage.local.get({ rememberedGroups: [] });
+  for (const group of await chrome.tabGroups.query({})) {
+    if (!rememberedGroups.some(({ title, color }) => title === group.title && color === group.color)) continue;
+    const tabIds = (await chrome.tabs.query({ groupId: group.id })).map((tab) => tab.id);
+    if (tabIds.length === 0 || tabIds.some((tabId) => agentTabIds.has(tabId))) continue;
+    // Chrome refuses while the person drags a tab; the next sweep tries again.
+    await chrome.tabs.ungroup(tabIds).catch(() => {});
   }
 }
 
@@ -427,10 +463,13 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 });
 
 // Chrome starts the worker with the browser. The open native port keeps it alive; the alarm brings the bridge
-// back if Chrome stopped the worker anyway.
+// back if Chrome stopped the worker anyway, and sweeps stale tab groups.
 chrome.runtime.onStartup.addListener(connectBridge);
 chrome.runtime.onInstalled.addListener(connectBridge);
-chrome.alarms.create("reconnect-bridge", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(connectBridge);
+chrome.alarms.create("reconnect-bridge", { periodInMinutes: alarmPeriodMinutes });
+chrome.alarms.onAlarm.addListener(() => {
+  connectBridge();
+  void dropStaleGroups().catch(() => {});
+});
 
 connectBridge();
