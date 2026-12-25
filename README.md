@@ -705,6 +705,9 @@ What differs from a stealth profile:
 
 - Chrome shows "patchrome started debugging this browser" while a session holds a tab. Pages cannot see it.
   Clicking Cancel on it detaches every tab, and the next command on one fails with `tab_gone`.
+- Every 30 s the extension ungroups open tab groups it made that hold no patchrome tab any more, such as after
+  Cancel or a Chrome restart. The tabs stay open. A group is matched by title and colour. Chrome gives extensions
+  no access to a saved group that is closed in the bookmarks bar, so delete such a group by hand.
 - The daemon never starts Chrome with flags and never ends it. If Chrome is not running, the first command
   starts it the way a click on its icon does.
 - `cookies` lists only the current page's cookies. `login`, `state save|load|export|import`, `open --isolated`
