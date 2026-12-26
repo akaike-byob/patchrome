@@ -54,6 +54,7 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "fill":
     case "select":
     case "upload":
+    case "download":
     case "type":
     case "press":
     case "dialog":

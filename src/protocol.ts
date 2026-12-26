@@ -40,6 +40,7 @@ export const commandNames = [
   "fill",
   "select",
   "upload",
+  "download",
   "press",
   "type",
   "dialog",

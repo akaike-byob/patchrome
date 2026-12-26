@@ -1,6 +1,6 @@
 ---
 name: patchrome
-description: Drives a real, stealth, headed Google Chrome from the shell through the `patchrome` CLI - opens tabs, reads pages as accessibility snapshots with @refs, clicks, fills, extracts text and rows, reads network responses, signs in once and reuses the login, and exports a working flow as a script. Many agent sessions share one Chrome and one logged-in profile, each on its own tabs. Use whenever a task needs a real browser - a page behind a bot wall or login, JS-rendered content that curl cannot see, scraping, clicking through a web app, a repeatable scrape script, or checking what a site shows.
+description: Drives a real, stealth, headed Google Chrome from the shell through the `patchrome` CLI - opens tabs, reads pages as accessibility snapshots with @refs, clicks, fills, extracts text and rows, picks dropdown options, uploads and downloads files, reads network responses, signs in once and reuses the login, and exports a working flow as a script. Many agent sessions share one Chrome and one logged-in profile, each on its own tabs. Use whenever a task needs a real browser - a page behind a bot wall or login, JS-rendered content that curl cannot see, scraping, clicking through a web app, a repeatable scrape script, or checking what a site shows.
 allowed-tools: Bash(npx -y patchrome@latest:*)
 ---
 
@@ -27,11 +27,12 @@ npx -y patchrome@latest snapshot                         # refs from before a na
 npx -y patchrome@latest session close                    # last: closes your tabs
 ```
 
-Copy refs exactly from the latest snapshot, from a line that has `[ref=...]`. A locator works anywhere
-a ref does and survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or `--selector <css>`, with `--exact`,
-`--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
+Copy refs exactly from a `[ref=...]` in the latest snapshot. A locator works anywhere a ref does and
+survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or
+`--selector <css>`, with `--exact`, `--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
 
-Dropdown: `select <element> <option>`. File: `upload <element> <file>`. `opened: t4` in a reply is a new tab: `switch t4` to use it.
+Dropdown: `select <element> <option>`. Files: `upload <element> <file>`, `download <element>`.
+`opened: t4` in a reply is a new tab: `switch t4`.
 
 Your own localhost app: add `--profile debug` to every call; `console`, `errors` and `cdp` need it.
 

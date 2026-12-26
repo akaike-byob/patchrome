@@ -223,6 +223,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
 | `select <ref>\|<element> <option>...` | pick options of a `<select>` by label or value; an unknown option fails at once and lists the valid ones |
 | `upload <ref>\|<element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens; a file outside the working folder [waits for you](#approving-uploads) |
+| `download <ref>\|<element> [--out <file>]` | click, wait for the download to finish and save it, to the session folder unless `--out` names a file; raise `--timeout-ms` for a big one |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
@@ -305,12 +306,12 @@ closed set:
 | `ref_stale` | the page navigated since your last snapshot | `patchrome snapshot` |
 | `dialog_open` | an alert, confirm or prompt is open and the page is paused | `patchrome dialog accept` or `patchrome dialog dismiss` |
 | `timeout` | the element or page did not arrive in time; a blocked click names the element that covers the target | snapshot, or raise `--timeout-ms` |
-| `navigation_failed` | DNS, TLS or connection failure | check the URL |
+| `navigation_failed` | DNS, TLS or connection failure, or a download that broke off | check the URL |
 | `daemon_unreachable` | the daemon is down, did not start, or stopped answering and was killed | `patchrome daemon logs`, then run the command again |
 | `daemon_outdated` | the daemon was started by a newer or unrelated patchrome build | `npx -y patchrome@latest`, or `patchrome daemon stop` when no agent is browsing |
 | `bad_args` | wrong usage, or a JS error in `eval` | read the message |
 | `unsupported_in_stealth` | the command needs a debug profile | rerun with `--profile debug` |
-| `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings | rerun with `--profile stealth` |
+| `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings, or the extension cannot do it | rerun with `--profile stealth` |
 | `copy_denied` | the person did not approve a login copy | approve the prompt, or run the command yourself |
 | `upload_denied` | the person did not approve an upload from outside the working folder, or a file changed after it was checked | approve the prompt, or upload the file yourself |
 | `adopt_denied` | the person denied `adopt`, or the site is on the blocked list | ask the person, or have them click Share this tab |
@@ -320,6 +321,13 @@ closed set:
 | `proxy_unreachable` | a proxy is down, has an invalid certificate, or refused the site | `patchrome proxy test <url>` |
 
 A stale ref fails at once. Plain Playwright would wait out the full timeout on it.
+
+### Downloads
+
+`download` saves under the name the site suggests, cut down to a plain file name. A name already taken in the
+session folder gets `-2`, `-3` and so on, while `--out` replaces the file it names. The timeout covers the whole
+command: a download still running when it ends is cancelled. When the click starts no download, the command
+fails with `timeout`, and the hint names the new tab if the click opened one.
 
 ### The pointer
 
@@ -748,6 +756,9 @@ What differs from a stealth profile:
 - `cookies` lists only the current page's cookies. `login`, `state save|load|export|import`, `open --isolated`
   and proxy changes are refused with `unsupported_in_personal`, because they would read or change your own
   Chrome's logins or network settings. Debug commands are refused as in a stealth profile.
+- `download` is refused: the extension cannot tell your Chrome where to save a file. A `click` on the link lets
+  Chrome save it to your own Downloads folder.
+- `upload` needs Allow access to file URLs, a switch on the patchrome card in `chrome://extensions`.
 - Every agent session on this machine that names the profile can open any site you are signed in to, unless
   the site is on the blocked list. `stealth` stays the default for that reason. To change the default:
 

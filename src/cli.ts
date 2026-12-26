@@ -77,6 +77,7 @@ acting
         an option is its label or its value; several go to a multiple select
   upload <ref> <file>... | upload <element> <file>...
         a file outside the working folder waits for the person to approve it
+  download <ref> | <element> [--out <file>]       clicks it and saves the file; raise --timeout-ms for a big one
   type <text>
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
@@ -446,6 +447,13 @@ export function parseCli(
       args = { ...target, files: listed.map((file) => resolve(file)), workingDir: process.cwd() };
       break;
     }
+    case "download":
+      refuseExtra(1);
+      refuseUnusedPointerFlags();
+      command = "download";
+      if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
+      args = { ...element, ref: rest[0] ?? values.ref, at: values.at, out };
+      break;
     case "type":
       refuseExtra(1);
       command = "type";

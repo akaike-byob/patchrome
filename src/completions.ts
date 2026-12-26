@@ -47,6 +47,7 @@ _patchrome() {
     'fill:fill a ref or locator'
     'select:pick options of a dropdown by label or value'
     'upload:put files into a file input or a file chooser'
+    'download:click a ref or locator and save the file it downloads'
     'press:press a key'
     'type:type text into the focused element'
     'dialog:accept or dismiss an alert, confirm or prompt'
@@ -126,6 +127,7 @@ _patchrome() {
         drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg ;;
         scroll) _arguments $locator_args $pointer_target_args $hold_arg '1:direction:(up down left right)' '2:pixels:' ;;
         fill|select) _arguments $locator_args ;;
+        download) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '--out[write to a file]:file:_files' ;;
         upload) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '*:file:_files' ;;
         text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;

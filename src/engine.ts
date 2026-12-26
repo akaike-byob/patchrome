@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -127,6 +127,8 @@ export class PatchrightEngine implements BrowserEngine {
   #proxyRulesExtensionId: string | undefined;
   #targetIdByPage = new WeakMap<Page, Promise<string>>();
   #userDataDir: string | undefined;
+  // Where Chrome writes a download until a command saves it. Patchright deletes what is left when Chrome closes.
+  #downloadsDir: string | undefined;
   #isHeadless: boolean;
   #chromeQuitsWithLastWindow: boolean;
   #trustedSpkiHashes: string[];
@@ -171,7 +173,13 @@ export class PatchrightEngine implements BrowserEngine {
     this.#userDataDir = userDataDir;
     // A port file left by an earlier Chrome would point at a dead port.
     await rm(join(userDataDir, "DevToolsActivePort"), { force: true });
+    const downloadsDir = join(dirname(chromeProfileDir), "downloads");
+    // A daemon that was killed leaves its unsaved downloads behind.
+    await rm(downloadsDir, { recursive: true, force: true });
+    await mkdir(downloadsDir, { recursive: true });
+    this.#downloadsDir = downloadsDir;
     const launched = chromium.launchPersistentContext(userDataDir, {
+      downloadsPath: downloadsDir,
       ...(await this.#chromeExecutable()),
       headless: this.#isHeadless,
       viewport: null,
@@ -325,6 +333,14 @@ export class PatchrightEngine implements BrowserEngine {
 
   async createIsolatedContext(): Promise<string> {
     const { browserContextId } = await this.#requireBrowserCdp().send("Target.createBrowserContext", {});
+    // Patchright tells Chrome where downloads go for the persistent profile only. Without this an isolated tab's
+    // file never reaches the folder Patchright reads, and saving it hangs.
+    await this.#requireBrowserCdp().send("Browser.setDownloadBehavior", {
+      behavior: "allowAndName",
+      browserContextId,
+      downloadPath: this.#downloadsDir,
+      eventsEnabled: true,
+    });
     return browserContextId;
   }
 

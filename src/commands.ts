@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Cookie, Dialog, FileChooser, Locator, Page } from "patchright";
+import type { Cookie, Dialog, Download, FileChooser, Locator, Page } from "patchright";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -24,6 +24,7 @@ import {
 import type { CopyGuard } from "./copy-guard.ts";
 import { consoleLine, isAtLeast, parseConsoleLevel, type PageDiagnostics } from "./diagnostics.ts";
 import type { BrowserEngine } from "./engine.ts";
+import { freeFilePath, safeFileName, shownSourceUrl } from "./downloads.ts";
 import { extractRowsInPage, parseExtractSchema } from "./extract.ts";
 import { isNamePattern, nameGlobMatches, urlGlobMatches } from "./glob.ts";
 import { buildHar, type HarBody } from "./har.ts";
@@ -480,6 +481,24 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
             isOutsideWorkingDir: outside.includes(file),
           })),
         },
+        replay: refReplay(tab, target),
+      };
+    }
+    case "download": {
+      const deadlineAtMs = Date.now() + timeoutMs;
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "download");
+      const download = await clickForDownload(ctx, tab, target, { timeoutMs, deadlineAtMs });
+      const path =
+        optionalString(args, "out") === undefined
+          ? await freeFilePath(await sessionFolder(ctx, session), safeFileName(download.suggestedFilename()))
+          : await outputPath(ctx, session, args, "download", "");
+      await saveDownload(download, path, { timeoutMs, remainingMs: Math.max(deadlineAtMs - Date.now(), 1) });
+      const { size: bytes } = await stat(path);
+      const source = shownSourceUrl(download.url());
+      return {
+        lines: [`saved: ${path}`, `bytes: ${bytes}`, `source: ${source}`],
+        fields: { path, bytes, source },
         replay: refReplay(tab, target),
       };
     }
@@ -1802,6 +1821,13 @@ function requireAvailableInMode(ctx: CommandContext, command: CommandName, args:
           "run it with --profile stealth",
         );
       }
+      if (command === "download") {
+        throw new CommandError(
+          "unsupported_in_personal",
+          `download is not available in personal profile ${ctx.profile}: the extension cannot tell your Chrome where to save a file`,
+          "`patchrome click` lets Chrome save it to the user's own Downloads folder, or run download with --profile stealth",
+        );
+      }
       if (command === "open" && args.isolated === true) {
         throw new CommandError(
           "unsupported_in_personal",
@@ -2269,6 +2295,77 @@ async function answerFileChooser(
   }
 }
 
+// Chrome reports a download on the tab that asked for it, or on the new tab a link opened to fetch it.
+async function clickForDownload(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { timeoutMs, deadlineAtMs }: { timeoutMs: number; deadlineAtMs: number },
+): Promise<Download> {
+  const tabIdsBefore = new Set(ctx.registry.openTabsOf(tab.session).map(({ id }) => id));
+  let noteDownload: (download: Download) => void = () => {};
+  const started = new Promise<Download>((resolve) => {
+    noteDownload = resolve;
+  });
+  const followPopup = (popup: Page) => popup.on("download", noteDownload);
+  tab.page.on("download", noteDownload);
+  tab.page.on("popup", followPopup);
+  try {
+    await clickElement(ctx, tab, target, plainClick, timeoutMs);
+    return await guardTab(tab, () =>
+      settleWithin(started, Math.max(deadlineAtMs - Date.now(), 1), () => {
+        const opened = ctx.registry.openTabsOf(tab.session).find(({ id }) => !tabIdsBefore.has(id));
+        return new CommandError(
+          "timeout",
+          `clicked ${describeTarget(target)}, but no download started within ${timeoutMs} ms`,
+          opened === undefined
+            ? "run `patchrome snapshot` to see what the click did"
+            : `the click opened a new tab: ${opened.id} ${opened.page.url()}; run \`patchrome switch ${opened.id}\` to see it`,
+        );
+      }),
+    );
+  } finally {
+    tab.page.off("download", noteDownload);
+    tab.page.off("popup", followPopup);
+  }
+}
+
+async function saveDownload(
+  download: Download,
+  path: string,
+  { timeoutMs, remainingMs }: { timeoutMs: number; remainingMs: number },
+): Promise<void> {
+  const name = safeFileName(download.suggestedFilename());
+  try {
+    await settleWithin(
+      download.saveAs(path),
+      remainingMs,
+      () =>
+        new CommandError(
+          "timeout",
+          `the download of ${name} started but did not finish within ${timeoutMs} ms, so it was cancelled`,
+          "raise --timeout-ms for a big file",
+        ),
+    );
+  } catch (err) {
+    if (err instanceof CommandError) {
+      await download.cancel().catch(() => {});
+      throw err;
+    }
+    const failure = await download.failure().catch(() => null);
+    if (failure !== null)
+      throw new CommandError(
+        "navigation_failed",
+        `the download of ${name} stopped before it finished: ${failure}`,
+        "the connection broke or Chrome cancelled it; run the command once more",
+      );
+    throw new CommandError("bad_args", `cannot save to ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    // The saved copy is the one to keep. A long-lived daemon would otherwise hold every download twice.
+    await download.delete().catch(() => {});
+  }
+}
+
 function requireOneFile(files: UploadFile[], target: ElementTarget): void {
   if (files.length === 1) return;
   throw new CommandError("bad_args", `${describeTarget(target)} takes one file, got ${files.length}`);
@@ -2596,14 +2693,19 @@ async function outputPath(
   return out;
 }
 
+async function sessionFolder(ctx: CommandContext, session: string): Promise<string> {
+  const dir = join(ctx.sessionsDir, sessionFolderName(session));
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
 async function sessionFilePath(
   ctx: CommandContext,
   session: string,
   prefix: string,
   extension: string,
 ): Promise<string> {
-  const dir = join(ctx.sessionsDir, sessionFolderName(session));
-  await mkdir(dir, { recursive: true });
+  const dir = await sessionFolder(ctx, session);
   const highest = Math.max(
     0,
     ...(await readdir(dir)).map((name) => Number(name.match(new RegExp(`^${prefix}-(\\d+)\\.`))?.[1] ?? 0)),

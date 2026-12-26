@@ -78,6 +78,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `select <ref> \| <element> <option>...` | pick options of a `<select>` by label or value, several for a multiple one; an unknown option fails at once and lists up to 20 valid ones. Any other kind of dropdown takes `click` |
 | `upload <ref> \| <element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens. A file outside your working folder waits up to a minute for the user to approve it, so tell them first; `upload_denied` means they refused, or the file changed after the check |
+| `download <ref> \| <element> [--out <file>]` | click, wait for the file and save it; prints `saved: <path>`, its size and source URL. Without `--out` it goes to the session folder. Raise `--timeout-ms` for a big file. `timeout` with a new tab in the hint means the click opened a page instead |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
@@ -168,7 +169,7 @@ run `patchrome extension install`.
 | `extension install`, `extension status` | set up and check the extension; the user loads `~/.patchrome/extension` in `chrome://extensions` |
 | `extension update` | after a patchrome upgrade: copies the new extension and reloads it, which ends every session's tabs in the profile; run it only when the user asks |
 
-Refused with `unsupported_in_personal`: `login`, `state save|load|export|import`, `open --isolated`, proxy
+Refused with `unsupported_in_personal`: `download`, `login`, `state save|load|export|import`, `open --isolated`, proxy
 changes. Debug commands are refused too. A site on the user's blocked list fails `adopt` with `adopt_denied`,
 and a tab that navigates to one is gone on the next command. `upload` needs Allow access to file URLs, which the
 user turns on for the patchrome extension in `chrome://extensions`.
