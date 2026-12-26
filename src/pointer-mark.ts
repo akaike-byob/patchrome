@@ -1,3 +1,4 @@
+import { detectHostPlatform } from "./host-platform.ts";
 import type { CDPSession, Page } from "patchright";
 import { settleWithin } from "./deadline.ts";
 import {
@@ -143,9 +144,12 @@ const plainDartPx = [0, 0, 6.5, 23, 10.5, 10.5, 23, 6.5] as const;
 const plainFill = { resting: { r: 124, g: 92, b: 255, a: 1 }, pressed: { r: 84, g: 56, b: 214, a: 1 } };
 const plainOutline = { r: 255, g: 255, b: 255, a: 1 };
 
-function drawPlainDart(cdp: CDPSession, point: ViewportPoint, isPressed: boolean): Promise<void> {
+async function drawPlainDart(cdp: CDPSession, point: ViewportPoint, isPressed: boolean): Promise<void> {
   const scale = isPressed ? pressedScale : 1;
-  const quad = plainDartPx.map((offsetPx, index) => offsetPx * scale + (index % 2 === 0 ? point.x : point.y));
+  const enlargement = await overlayEnlargement(cdp);
+  const quad = plainDartPx.map(
+    (offsetPx, index) => (offsetPx * scale + (index % 2 === 0 ? point.x : point.y)) / enlargement,
+  );
   return cdp
     .send("Overlay.highlightQuad", {
       quad,
@@ -156,6 +160,37 @@ function drawPlainDart(cdp: CDPSession, point: ViewportPoint, isPressed: boolean
       () => undefined,
       () => undefined,
     );
+}
+
+// On Windows the overlay multiplies a quad by the display scale twice, so at 150% the dart would sit half as far
+// again from the corner as the pointer. Measured with Chrome 159 at 100%, 125% and 150%.
+function overlayEnlargement(cdp: CDPSession): Promise<number> {
+  switch (detectHostPlatform()) {
+    case "macos":
+    case "linux":
+    case "unsupported":
+      return Promise.resolve(1);
+    case "windows":
+    case "wsl":
+      return displayScaleOf(cdp);
+  }
+}
+
+// A window can move to a display with another scale, and asking before every step of a path would slow it down.
+const displayScaleAgeLimitMs = 1_000;
+const displayScales = new WeakMap<CDPSession, { readAtMs: number; scale: Promise<number> }>();
+
+function displayScaleOf(cdp: CDPSession): Promise<number> {
+  const known = displayScales.get(cdp);
+  if (known !== undefined && performance.now() - known.readAtMs < displayScaleAgeLimitMs) return known.scale;
+  const scale = cdp.send("Page.getLayoutMetrics").then(
+    // devicePixelRatio would not do: it also counts the browser's zoom, which the overlay leaves alone.
+    ({ visualViewport, cssVisualViewport }) =>
+      visualViewport.clientWidth / cssVisualViewport.clientWidth / (cssVisualViewport.zoom ?? 1) || 1,
+    () => 1,
+  );
+  displayScales.set(cdp, { readAtMs: performance.now(), scale });
+  return scale;
 }
 
 class PlainMark implements ShownMark {
