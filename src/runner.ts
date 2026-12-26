@@ -50,12 +50,11 @@ export class CommandRunner {
       if ("kind" in parsed) {
         switch (parsed.kind) {
           case "completions":
+            throw onlyFromShell("completions", "completions zsh");
           case "pipe":
-            throw new CommandError(
-              "bad_args",
-              `${parsed.kind} runs only as its own command`,
-              `run \`patchrome ${parsed.kind === "pipe" ? "pipe" : "completions zsh"}\` from a shell`,
-            );
+            throw onlyFromShell("pipe", "pipe");
+          case "run-script":
+            throw onlyFromShell("run", "run <file>");
           case "logs":
           case "audit":
           case "create-profile":
@@ -106,6 +105,14 @@ export class CommandRunner {
     }
     return connection;
   }
+}
+
+function onlyFromShell(command: string, usage: string): CommandError {
+  return new CommandError(
+    "bad_args",
+    `${command} runs only as its own command`,
+    `run \`patchrome ${usage}\` from a shell`,
+  );
 }
 
 export function toCommandError(err: unknown): CommandError {

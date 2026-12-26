@@ -159,6 +159,7 @@ Rules apply to every session in the profile; change them only when the user asks
 |---|---|
 | `session history [--format sh\|jsonl] [--out <file>]` | your session's working commands, refs rewritten as locators |
 | `session history clear` | empty the recording |
+| `run <file.ts\|file.js>`, `run -` | run a script, or one from stdin, with `browser` connected; its arguments follow `--` |
 | `pipe [--bail]` | JSON requests on stdin, one JSON response per line |
 
 ## Debug profile

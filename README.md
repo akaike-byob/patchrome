@@ -22,12 +22,12 @@ patchrome text
   patchrome puts a daemon in front of it, and every session owns only the tabs it opened.
 - **Stealth by default.** Real Google Chrome, headed, with Patchright's patches: no `Runtime.enable`,
   no `navigator.webdriver`, no open debugging port.
-- **Small context.** A CLI plus a 5 KB `SKILL.md`, loaded only in sessions that browse, with details
+- **Small context.** A CLI plus a 6 KB `SKILL.md`, loaded only in sessions that browse, with details
   in reference files the agent reads when a task needs them. Snapshots go to files, and stdout carries
   the path.
 - **Scriptable.** Explore a site with an agent, then `session history` exports what worked as a sh
-  script with refs rewritten as role and name locators. `patchrome pipe` runs JSON requests from any
-  language over one connection, and `import { connect } from "patchrome"` does the same in Node.
+  script with refs rewritten as role and name locators. `patchrome run` runs a TypeScript file with a typed
+  `browser` and no install, and `patchrome pipe` takes JSON requests from any language.
 - **Stays out of your way.** Tabs open in the background, and agents work in them while you use your desktop.
   When the daemon first starts Chrome, macOS brings it forward for under a second, and patchrome hands
   focus back to the app you were in. Linux and Windows leave window activation to the desktop.
@@ -122,7 +122,7 @@ npx skills@latest add akaike-byob/patchrome -g         # every project, for your
 npx skills@latest add akaike-byob/patchrome -g -a claude-code -a codex
 ```
 
-[`skills/patchrome/SKILL.md`](skills/patchrome/SKILL.md), 5 KB, teaches the snapshot, ref, act, wait
+[`skills/patchrome/SKILL.md`](skills/patchrome/SKILL.md), 6 KB, teaches the snapshot, ref, act, wait
 loop, locators, the error codes, and the rules: never touch another session's tabs, read big snapshots
 from their files, and hand CAPTCHAs to a person. A table in it sends the agent to one file in
 [`references/`](skills/patchrome/references) per kind of task: the full command list, scraping,
@@ -265,6 +265,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `session`, `session close` | your session, its label, tab group and tabs; close them all |
 | `session label <text>` | say what the session is doing; shown in its Chrome tab group title |
 | `session history [--format sh\|jsonl] [--out <file>]` | the session's working commands as a replayable script; `session history clear` empties it |
+| `run <file.ts\|file.js>`, `run -` | run a script with `browser` connected, from a file or stdin; its arguments follow `--` |
 | `pipe [--bail]` | JSON requests on stdin, one JSON response per line on stdout |
 | `sessions [pattern]` | every session in the daemon, with tab counts and labels |
 | `session close <session\|pattern>` | close other sessions by name or glob; a plain name never matches as a glob |
@@ -501,19 +502,43 @@ coprocess, one pipe answers a program's commands with no process start per step.
 one pipe took 0.23 s in total on an M-series Mac, against 0.06 s per CLI call from an installed package,
 0.10 s from a checkout and 0.4 s through `npx -y patchrome@latest`.
 
-**Node library.** The same requests, without a child process:
+**`patchrome run`.** Runs a TypeScript or JavaScript file with `browser` connected to your session. The project
+needs no install, and top-level `await` works:
+
+```ts
+// prices.ts: patchrome run prices.ts -- laptops
+const [category] = process.argv.slice(2);
+await browser.open(`https://shop.example/${category}`);
+await browser.click({ role: "button", name: "Show all" });
+console.log(await browser.extract({ rows: ".product", fields: { name: "h2", price: ".price" } }));
+```
+
+`run -` reads the script from stdin. The working folder is yours. Node strips the types without checking them.
+A command that fails and is not caught prints as the CLI prints it, with the same exit code. A script runs as
+you, with everything Node can do: read one from somebody else before you run it.
+
+**JavaScript library.** `browser` is what `connect()` returns, and `import { connect } from "patchrome"` works in
+such a script too. In your own program, install the package:
 
 ```ts
 import { CommandError, connect } from "patchrome";
 
 const browser = connect({ session: "prices" });
-await browser.run("open", "https://shop.example");
-const { rows } = await browser.run("extract", "schema.json", "--inline");
-await browser.stream(["watch", "--events", "response", "--count", "3"], (event) => console.log(event));
+await browser.open("https://shop.example");
+await browser.fill({ label: "Search" }, "laptop");
+const { path } = await browser.download({ text: "Price list" });
+await browser.run("session", "close");
 ```
 
-`run` resolves to what `--json` puts under `data` and throws a `CommandError` with the `code`. An idle
-connection does not keep the process alive.
+The methods have the CLI's names: `open`, `goto`, `reload`, `snapshot`, `click`, `fill`, `select`, `upload`,
+`download`, `hover`, `drag`, `scroll`, `press`, `type`, `text`, `eval`, `extract`, `wait`, `screenshot`, `tabs`,
+`switch`, `close` and `handoff`. An element is a ref such as `"@f1e42"`, or one of `{ role, name }`, `{ text }`,
+`{ label }` and `{ selector }`. A failed command throws a `CommandError` with the `code`.
+[scripting.md](skills/patchrome/references/scripting.md) lists what each method returns.
+
+`run(...words)` sends any other command and resolves to what `--json` puts under `data`. `stream` does it for
+`watch` and `console --follow`. The methods and `run` share the session's one current tab, its history and its
+approvals. An idle connection does not keep the process alive.
 
 **Sessions in scripts.** A script resolves its session the same way the CLI does. Started by Claude
 Code, it shares the agent's session and tabs. Two scripts started from the same terminal share the
@@ -832,7 +857,7 @@ says when the running version and this patchrome's version differ. The extension
 - **M4, hardening** (done): tabs reopen after a daemon restart, `--isolated` sessions with their own
   cookies, session folder pruning, an installable npm package.
 - **M5, scripting** (done): locators, `--inline` and `--out`, `network get --url`, `pipe`, session
-  history with refs rewritten as locators, the Node library, and examples in sh, Python, Node and Go.
+  history with refs rewritten as locators, the JavaScript library, and examples in sh, Python, Node and Go.
 - **WSL** (done): the Windows Chrome through a pipe relay, and `state import` from it.
 - **Windows** (done): every profile on named pipes, and one daemon shared with WSL.
 - **Proxies** (done): HTTPS and HTTP proxies with passwords, host rules through a bundled extension, `proxy test`.
@@ -857,7 +882,7 @@ The integration tests start a real headed Chrome. Linux CI runs it under Xvfb. T
 - tabs reopening after `kill -9` of the daemon, isolated cookie jars, and a global install of the
   packed tarball
 - Chrome tab groups per session, labels, popups joining their opener's group, and groups after a restart
-- locators, output flags, `pipe` with ids and `--bail`, the Node library, and a flow recorded with refs
+- locators, output flags, `pipe` with ids and `--bail`, the JavaScript library, and a flow recorded with refs
   replaying from its jsonl and sh exports
 
 `spikes/` holds the throwaway scripts that settled the design: snapshot refs under Patchright, the

@@ -18,7 +18,7 @@ patchrome proxy add lab http://10.0.0.6:3128            # an http proxy
   warning. Use `https://` when the provider offers both. Tell the user when only `http://` is available.
 - The password never goes in the command's words, where `ps` and shell history keep it. Use
   `--password-env <VAR>` with a variable the user set, or `--password-stdin` from a pipe. In `pipe` and
-  the Node library only `--password-env` works. Never echo, print or log a password.
+  the JavaScript library only `--password-env` works. Never echo, print or log a password.
 - `proxy add` with an existing name replaces that proxy, which is how a password is rotated.
 - `proxy list` shows each proxy, whether a password is set, and its rules. It never shows passwords.
 
