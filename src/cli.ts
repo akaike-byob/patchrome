@@ -73,6 +73,8 @@ acting
   scroll up|down|left|right [<px>] [--ref <ref> | <element> | --at <x>,<y>] [--hold ...]
         wheel under the pointer, 400 px unless given; $PATCHROME_POINTER=rich|plain|hidden draws the pointer
   fill <ref> <text> | fill <element> <text>
+  select <ref> <option>... | select <element> <option>...
+        an option is its label or its value; several go to a multiple select
   type <text>
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
@@ -218,7 +220,12 @@ export function parseCli(
         ? 120_000
         : // An element that is not there after 10 s does not turn up at 30 s; the agent learns of a wrong
           // target three times sooner.
-          verb === "click" || verb === "fill" || verb === "hover" || verb === "drag" || verb === "scroll"
+          verb === "click" ||
+            verb === "fill" ||
+            verb === "select" ||
+            verb === "hover" ||
+            verb === "drag" ||
+            verb === "scroll"
           ? 10_000
           : 30_000;
   const timeoutMs = values["timeout-ms"] === undefined ? defaultTimeoutMs : Number(values["timeout-ms"]);
@@ -258,6 +265,14 @@ export function parseCli(
       (name) => pointerFlags[name] !== undefined && !used.includes(name),
     );
     if (stray !== undefined) throw new CommandError("bad_args", `${verb} takes no --${stray}`);
+  };
+  // `select` and `upload` take an element and then a list. With the element in a flag, every positional is in the list.
+  const elementThenList = (wordName: string) => {
+    const isElementInFlag = hasLocator || values.ref !== undefined || values.at !== undefined;
+    const ref = isElementInFlag ? values.ref : need(0, "ref");
+    const listed = isElementInFlag ? rest : rest.slice(1);
+    if (listed.length === 0) need(rest.length, wordName);
+    return { target: { ...element, ref, at: values.at }, listed };
   };
   const refuseExtra = (allowed: number) => {
     if (rest.length > allowed)
@@ -414,6 +429,13 @@ export function parseCli(
         args = { ...element, ref: need(0, "ref"), fillText: need(1, "text") };
       }
       break;
+    case "select": {
+      refuseUnusedPointerFlags();
+      const { target, listed } = elementThenList("option");
+      command = "select";
+      args = { ...target, options: listed };
+      break;
+    }
     case "type":
       refuseExtra(1);
       command = "type";

@@ -72,6 +72,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `drag <ref> \| <element> \| --at <x>,<y> --to <x>,<y> \| <ref>` | press, travel, release; both ends must show at once; `--hold` and `--button` as on click |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref> \| <element> \| --at <x>,<y>] [--hold <keys>]` | wheel over the target, or where the pointer rests; 400 px unless given; off a Mac it rounds to 100 px notches, and the reply states the distance turned; `--hold control` zooms a canvas |
 | `fill <ref> \| <element> <text>` | replace a field's value |
+| `select <ref> \| <element> <option>...` | pick options of a `<select>` by label or value, several for a multiple one; an unknown option fails at once and lists up to 20 valid ones. Any other kind of dropdown takes `click` |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |

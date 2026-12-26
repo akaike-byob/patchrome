@@ -220,6 +220,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `hover <ref>\|<element>\|--at <x>,<y>` | move the tab's own pointer there: it moves like a hand and never takes your cursor |
 | `drag <ref>\|<element>\|--at <x>,<y> --to <x>,<y>\|<ref>` | press, travel, release, for canvas apps; `--button` and `--hold` as on `click` |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
+| `select <ref>\|<element> <option>...` | pick options of a `<select>` by label or value; an unknown option fails at once and lists the valid ones |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |

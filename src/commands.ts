@@ -103,6 +103,7 @@ import {
   typeLikeAPerson,
   type Target,
 } from "./targets.ts";
+import { matchOptions, readSelectInPage } from "./select-options.ts";
 import { describeWaitCondition, parseWaitCondition, waitForCondition } from "./wait.ts";
 
 // Output past this size goes to a file in the session folder, and stdout carries the path.
@@ -395,8 +396,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "fill": {
       const tab = ctx.registry.currentTab(session);
-      const target = parseTarget(args, { allowsPoint: false });
-      if (target.kind === "point") throw new CommandError("bad_args", "fill needs a ref or a locator");
+      const target = parseElementTarget(args, "fill");
       const locator = targetLocator(tab, target);
       await actOnTab(tab, () =>
         locator
@@ -419,6 +419,47 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       return {
         ...(await describeTab(tab, `filled ${describeTarget(target)}`)),
         replay: { ...refReplay(tab, target), isSecretText },
+      };
+    }
+    case "select": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "select");
+      const wanted = requiredList(args, "options");
+      const locator = targetLocator(tab, target);
+      const select = await guardTab(tab, () =>
+        locator
+          .evaluate(readSelectInPage, undefined, { timeout: timeoutMs }, true)
+          .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+      );
+      if (!select.isSelect)
+        throw new CommandError(
+          "bad_args",
+          `${describeTarget(target)} is a <${select.tagName}>, not a <select>`,
+          "use `patchrome click` to open it, then `patchrome click` on the option",
+        );
+      if (!select.isMultiple && wanted.length > 1)
+        throw new CommandError(
+          "bad_args",
+          `${describeTarget(target)} takes one option, got ${wanted.length}`,
+          "quote an option that has spaces in it",
+        );
+      const chosen = matchOptions(select.options, wanted, describeTarget(target));
+      await actOnTab(tab, () =>
+        locator
+          .selectOption(
+            chosen.map(({ index, value }) => ({ index, value })),
+            { timeout: timeoutMs },
+          )
+          .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+      );
+      const described = await describeTab(
+        tab,
+        `selected ${chosen.map((option) => JSON.stringify(option.label)).join(", ")} in ${describeTarget(target)}`,
+      );
+      return {
+        lines: described.lines,
+        fields: { ...described.fields, selected: chosen.map(({ label, value }) => ({ label, value })) },
+        replay: refReplay(tab, target),
       };
     }
     case "type": {
@@ -451,8 +492,9 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "press": {
       const tab = ctx.registry.currentTab(session);
-      await actOnTab(tab, () => tab.page.keyboard.press(requiredString(args, "key")));
-      return describeTab(tab, `pressed ${args.key}`);
+      const key = requiredString(args, "key");
+      await actOnTab(tab, () => tab.page.keyboard.press(key));
+      return describeTab(tab, `pressed ${key}`);
     }
     case "dialog": {
       const tab = ctx.registry.currentTabEvenWithDialog(session);
@@ -2145,6 +2187,13 @@ function travelsBeforeClick(mode: ProfileMode): boolean {
   }
 }
 
+// For commands that act on an element and have no use for a bare point.
+function parseElementTarget(args: CommandArgs, command: string): Exclude<Target, { kind: "point" }> {
+  const target = parseTarget(args, { allowsPoint: false });
+  if (target.kind === "point") throw new CommandError("bad_args", `${command} needs a ref or a locator`);
+  return target;
+}
+
 // A ref, or a locator from --role, --text, --label or --selector, for commands that act on one element.
 function targetLocator(tab: Tab, target: Exclude<Target, { kind: "point" }>): Locator {
   return target.kind === "ref" ? refLocator(tab, target.ref) : elementLocator(tab.page, target);
@@ -2423,6 +2472,12 @@ function requiredString(args: CommandArgs, name: string): string {
   const value = args[name];
   if (typeof value !== "string" || value === "") throw new CommandError("bad_args", `missing ${name}`);
   return value;
+}
+
+function requiredList(args: CommandArgs, name: string): string[] {
+  const listed = args[name];
+  if (!Array.isArray(listed) || listed.length === 0) throw new CommandError("bad_args", `missing ${name}`);
+  return listed;
 }
 
 function optionalString(args: CommandArgs, name: string): string | undefined {

@@ -45,6 +45,7 @@ _patchrome() {
     'drag:press, move and release the pointer'
     'scroll:turn the wheel over a ref, locator or point'
     'fill:fill a ref or locator'
+    'select:pick options of a dropdown by label or value'
     'press:press a key'
     'type:type text into the focused element'
     'dialog:accept or dismiss an alert, confirm or prompt'
@@ -123,7 +124,7 @@ _patchrome() {
         hover) _arguments $locator_args $pointer_target_args ;;
         drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg ;;
         scroll) _arguments $locator_args $pointer_target_args $hold_arg '1:direction:(up down left right)' '2:pixels:' ;;
-        fill) _arguments $locator_args ;;
+        fill|select) _arguments $locator_args ;;
         text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
         dialog) _values 'answer' accept dismiss ;;

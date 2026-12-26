@@ -37,6 +37,7 @@ export const commandNames = [
   "drag",
   "scroll",
   "fill",
+  "select",
   "press",
   "type",
   "dialog",
@@ -89,7 +90,7 @@ export function isCommandName(value: string): value is CommandName {
   return (commandNames as readonly string[]).includes(value);
 }
 
-export type CommandArgs = Record<string, string | number | boolean | undefined>;
+export type CommandArgs = Record<string, string | number | boolean | string[] | undefined>;
 
 export interface DaemonRequest {
   id: number;

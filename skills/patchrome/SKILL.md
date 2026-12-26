@@ -28,9 +28,10 @@ npx -y patchrome@latest session close                    # last: closes your tab
 ```
 
 Copy refs exactly from the latest snapshot, from a line that has `[ref=...]`. A locator works anywhere
-a ref does and survives page changes: `--role button --name "Sign in"` (role and name as on the
-snapshot line), `--text <text>`, `--label <form label>` or `--selector <css>`, with `--exact`,
+a ref does and survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or `--selector <css>`, with `--exact`,
 `--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
+
+A dropdown: `select <element> <option>`.
 
 Your own localhost app: add `--profile debug` to every call; `console`, `errors` and `cdp` need it.
 

@@ -653,7 +653,7 @@ const requestSchema = z.object({
   id: z.number(),
   session: z.string().min(1),
   command: z.string().refine(isCommandName, { error: (issue) => `unknown command ${String(issue.input)}` }),
-  args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.undefined()])),
+  args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string()), z.undefined()])),
   timeoutMs: z.number().positive(),
   argv: z.array(z.string()).optional(),
   buildId: z.string(),
