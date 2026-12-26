@@ -49,6 +49,7 @@ function contextOpening(pagesBeforeFailure: number) {
     routes: new RouteTable(),
     diagnostics: new PageDiagnostics(),
     trace: { owner: undefined },
+    handoffs: { forget: () => undefined },
     consoleCaptureReady: () => Promise.resolve(),
     sessionsDir: "/nonexistent",
   } as unknown as CommandContext;
