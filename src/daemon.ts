@@ -34,6 +34,7 @@ import {
 import { fixProfileMode } from "./profile-mode.ts";
 import { ProxyRouting } from "./proxy-routing.ts";
 import {
+  approvalAllowanceMs,
   CommandError,
   isCommandName,
   type CommandData,
@@ -590,7 +591,7 @@ export async function runDaemon(
     const current = previous.then(async (): Promise<DaemonResponse> => {
       try {
         await launched;
-        const deadlineMs = request.timeoutMs + commandGraceMs;
+        const deadlineMs = request.timeoutMs + approvalAllowanceMs(request.command) + commandGraceMs;
         const { ran, reopenedNote } = await settleWithin(
           (async () => {
             const noteOnReopening = await restoreIfSaved(request);

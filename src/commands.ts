@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Cookie, Dialog, Locator, Page } from "patchright";
+import type { Cookie, Dialog, FileChooser, Locator, Page } from "patchright";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -58,6 +58,7 @@ import {
 } from "./proxy-rules.ts";
 import {
   CommandError,
+  uploadApprovalLimitMs,
   type CommandArgs,
   type CommandData,
   type CommandName,
@@ -104,6 +105,7 @@ import {
   type Target,
 } from "./targets.ts";
 import { matchOptions, readSelectInPage } from "./select-options.ts";
+import { filesOutside, readUploadFiles, readUploadTargetInPage, requireUnchanged, type UploadFile } from "./uploads.ts";
 import { describeWaitCondition, parseWaitCondition, waitForCondition } from "./wait.ts";
 
 // Output past this size goes to a file in the session folder, and stdout carries the path.
@@ -305,27 +307,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
         const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
         await actOnTab(tab, () => clickPoint(tab.page, aim.point, { button, heldKeys: held, clickCount }));
       } else {
-        const locator = targetLocator(tab, target);
-        // A pointer that jumps onto an element and presses at once is what a script does. The pointer
-        // travels there first; Patchright then checks the element takes the click and presses where it stopped.
-        const approach = travelsBeforeClick(ctx.mode)
-          ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
-          : undefined;
-        await actOnTab(tab, async () => {
-          if (approach !== undefined) await hoverPoint(tab.page, approach.point, approach.widthPx);
-          await locator
-            .click({
-              timeout: timeoutMs,
-              button,
-              clickCount,
-              modifiers: held.map(keyName),
-              delay: pressHoldMs(),
-              ...(approach?.offsetInPaddingBox === undefined ? {} : { position: approach.offsetInPaddingBox }),
-            })
-            .catch((err: unknown) => explainActionTimeout(err, locator, target));
-          await notePointerAfterClick(tab, locator, approach);
-          showClick(tab.page, button, clickCount);
-        });
+        await clickElement(ctx, tab, target, { button, heldKeys: held, clickCount }, timeoutMs);
       }
       const how = `${clickCount === 2 ? "double-" : ""}${button === "left" ? "" : `${button}-`}clicked`;
       return { ...(await describeTab(tab, `${how} ${describeTarget(target)}`)), replay: refReplay(tab, target) };
@@ -459,6 +441,45 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       return {
         lines: described.lines,
         fields: { ...described.fields, selected: chosen.map(({ label, value }) => ({ label, value })) },
+        replay: refReplay(tab, target),
+      };
+    }
+    case "upload": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "upload");
+      const files = await readUploadFiles(requiredList(args, "files"));
+      const { isFileInput, isMultiple, origin } = await readUploadTarget(tab, target, timeoutMs);
+      if (isFileInput && !isMultiple) requireOneFile(files, target);
+      const outside = await filesOutside(optionalString(args, "workingDir"), files);
+      if (outside.length > 0) await approveUpload(ctx, tab, target, { files: outside, destination: origin }, timeoutMs);
+      if (isFileInput) {
+        const locator = targetLocator(tab, target);
+        await requireUnchanged(files);
+        await actOnTab(tab, () =>
+          locator.setInputFiles(
+            files.map((file) => file.path),
+            { timeout: timeoutMs },
+          ),
+        ).catch((err: unknown) => explainUploadRefusal(ctx, err));
+      } else {
+        await answerFileChooser(ctx, tab, target, files, timeoutMs).catch((err: unknown) =>
+          explainUploadRefusal(ctx, err),
+        );
+      }
+      const [firstLine = "", ...otherLines] = files.map(
+        (file) => `uploaded ${file.name} (${file.bytes} bytes) to ${describeTarget(target)}`,
+      );
+      const described = await describeTab(tab, firstLine);
+      return {
+        lines: [firstLine, ...otherLines, ...described.lines.slice(1)],
+        fields: {
+          ...described.fields,
+          files: files.map((file) => ({
+            path: file.path,
+            bytes: file.bytes,
+            isOutsideWorkingDir: outside.includes(file),
+          })),
+        },
         replay: refReplay(tab, target),
       };
     }
@@ -2144,6 +2165,126 @@ async function aimAt(
   };
 }
 
+async function clickElement(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { button, heldKeys, clickCount }: Parameters<typeof clickPoint>[2],
+  timeoutMs: number,
+): Promise<void> {
+  const locator = targetLocator(tab, target);
+  // A pointer that jumps onto an element and presses at once is what a script does. The pointer
+  // travels there first; Patchright then checks the element takes the click and presses where it stopped.
+  const approach = travelsBeforeClick(ctx.mode)
+    ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
+    : undefined;
+  await actOnTab(tab, async () => {
+    if (approach !== undefined) await hoverPoint(tab.page, approach.point, approach.widthPx);
+    await locator
+      .click({
+        timeout: timeoutMs,
+        button,
+        clickCount,
+        modifiers: heldKeys.map(keyName),
+        delay: pressHoldMs(),
+        ...(approach?.offsetInPaddingBox === undefined ? {} : { position: approach.offsetInPaddingBox }),
+      })
+      .catch((err: unknown) => explainActionTimeout(err, locator, target));
+    await notePointerAfterClick(tab, locator, approach);
+    showClick(tab.page, button, clickCount);
+  });
+}
+
+const plainClick: Parameters<typeof clickPoint>[2] = { button: "left", heldKeys: [], clickCount: 1 };
+
+async function readUploadTarget(tab: Tab, target: ElementTarget, timeoutMs: number) {
+  const locator = targetLocator(tab, target);
+  return guardTab(tab, () =>
+    locator
+      .evaluate(readUploadTargetInPage, undefined, { timeout: timeoutMs }, true)
+      .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+  );
+}
+
+// Asks for every file from outside the working folder in one prompt. The page can move on while the person
+// thinks, and an answer about one site must not send the file to another, so the element is read again after it.
+async function approveUpload(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { files, destination }: { files: UploadFile[]; destination: string },
+  timeoutMs: number,
+): Promise<void> {
+  const askedAtMs = Date.now();
+  await ctx.copyGuard.requireApproval({
+    kind: "upload",
+    session: tab.session,
+    files: files.map(({ realPath, bytes }) => ({ path: realPath, bytes })),
+    destination,
+  });
+  if (Date.now() - askedAtMs > uploadApprovalLimitMs)
+    throw new CommandError("timeout", "the approval came too late, nothing was uploaded", "run the upload again");
+  const { origin } = await readUploadTarget(tab, target, timeoutMs);
+  if (origin !== destination)
+    throw new CommandError(
+      "bad_args",
+      `the page moved from ${destination} to ${origin} during the approval, nothing was uploaded`,
+      "run `patchrome snapshot`, then upload again",
+    );
+}
+
+// Chrome opens no window for a chooser while something listens for it. The listener goes with the command, so a
+// person who clicks the same button later gets the window.
+async function answerFileChooser(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  files: UploadFile[],
+  timeoutMs: number,
+): Promise<void> {
+  let noteChooser: (chooser: FileChooser) => void = () => {};
+  const opened = new Promise<FileChooser>((resolve) => {
+    noteChooser = resolve;
+  });
+  tab.page.on("filechooser", noteChooser);
+  try {
+    await clickElement(ctx, tab, target, plainClick, timeoutMs);
+    const chooser = await guardTab(tab, () =>
+      settleWithin(
+        opened,
+        timeoutMs,
+        () =>
+          new CommandError(
+            "timeout",
+            `clicked ${describeTarget(target)}, but it opened no file chooser within ${timeoutMs} ms`,
+            "upload to the page's file input instead, also when it is hidden: `patchrome upload --selector 'input[type=file]' <file>`",
+          ),
+      ),
+    );
+    if (!chooser.isMultiple()) requireOneFile(files, target);
+    await requireUnchanged(files);
+    await actOnTab(tab, () => chooser.setFiles(files.map((file) => file.path)));
+  } finally {
+    tab.page.off("filechooser", noteChooser);
+  }
+}
+
+function requireOneFile(files: UploadFile[], target: ElementTarget): void {
+  if (files.length === 1) return;
+  throw new CommandError("bad_args", `${describeTarget(target)} takes one file, got ${files.length}`);
+}
+
+// Chrome lets an extension name files on disk only once the person allows it file access.
+function explainUploadRefusal(ctx: CommandContext, err: unknown): never {
+  if (ctx.mode === "personal" && err instanceof Error && err.message.includes("Not allowed"))
+    throw new CommandError(
+      "unsupported_in_personal",
+      "Chrome did not let the patchrome extension read files on this machine",
+      "the user can turn on Allow access to file URLs on the patchrome card in chrome://extensions, or run it with --profile stealth",
+    );
+  throw err;
+}
+
 // Patchright scrolls and measures for itself before it presses, so its press can land a little off the
 // approach point. The pointer's next path starts from where the press really was.
 async function notePointerAfterClick(tab: Tab, locator: Locator, approach: PointerAim | undefined): Promise<void> {
@@ -2188,14 +2329,16 @@ function travelsBeforeClick(mode: ProfileMode): boolean {
 }
 
 // For commands that act on an element and have no use for a bare point.
-function parseElementTarget(args: CommandArgs, command: string): Exclude<Target, { kind: "point" }> {
+type ElementTarget = Exclude<Target, { kind: "point" }>;
+
+function parseElementTarget(args: CommandArgs, command: string): ElementTarget {
   const target = parseTarget(args, { allowsPoint: false });
   if (target.kind === "point") throw new CommandError("bad_args", `${command} needs a ref or a locator`);
   return target;
 }
 
 // A ref, or a locator from --role, --text, --label or --selector, for commands that act on one element.
-function targetLocator(tab: Tab, target: Exclude<Target, { kind: "point" }>): Locator {
+function targetLocator(tab: Tab, target: ElementTarget): Locator {
   return target.kind === "ref" ? refLocator(tab, target.ref) : elementLocator(tab.page, target);
 }
 

@@ -188,13 +188,14 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   patchrome of its own release through `npx`; `PATCHROME_WINDOWS_CLI` names a checkout's
   `bin\patchrome.js` instead. The daemon's files stay on the Windows disk, under
   `%USERPROFILE%\.cache\patchrome`, and the CLI reads them through `/mnt/c`. File arguments go to the
-  daemon as Windows paths, and the paths it answers with come back as WSL paths.
+  daemon as Windows paths, and the paths it answers with come back as WSL paths. The files and working
+  folder of an `upload` go as real paths, since Windows may not follow a symlink made in WSL.
 - **WSL with the daemon inside WSL.** `PATCHROME_DAEMON_HOST=wsl` or a `PATCHROME_HOME` selects this.
   The daemon runs in WSL and Chrome runs on Windows, with logins of its own. Playwright talks to
   Chrome over two pipes on fds 3 and 4, which WSL interop does not pass. So Playwright launches a relay,
   which runs Windows PowerShell with fd 3 as stdin and fd 4 as stdout; PowerShell starts `chrome.exe` on anonymous pipes
   (`--remote-debugging-io-pipes`) and copies bytes both ways. No port opens. The relay rewrites the two
-  requests that name files, the download folder and files set on an `<input type=file>`, from Linux
+  requests that name files, the download folder and the files `upload` sets, from Linux
   paths to Windows ones. Each profile's Chrome
   files live on the Windows disk under `%LOCALAPPDATA%\patchrome\wsl\<profile>-<hash>`, next to a
   Linux profile folder that holds the socket and sessions.
@@ -221,6 +222,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `drag <ref>\|<element>\|--at <x>,<y> --to <x>,<y>\|<ref>` | press, travel, release, for canvas apps; `--button` and `--hold` as on `click` |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
 | `select <ref>\|<element> <option>...` | pick options of a `<select>` by label or value; an unknown option fails at once and lists the valid ones |
+| `upload <ref>\|<element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens; a file outside the working folder [waits for you](#approving-uploads) |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
@@ -256,7 +258,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `config set default-profile <name>`, `config unset default-profile` | the profile a command uses without `--profile` |
 | `profile list` | every profile and its mode |
 | `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
-| `audit [--count <n>]` | recent login copies into and out of profiles, with who approved them, and proxy changes |
+| `audit [--count <n>]` | recent login copies into and out of profiles and uploads from outside the working folder, with who approved them, and proxy changes |
 | `session`, `session close` | your session, its label, tab group and tabs; close them all |
 | `session label <text>` | say what the session is doing; shown in its Chrome tab group title |
 | `session history [--format sh\|jsonl] [--out <file>]` | the session's working commands as a replayable script; `session history clear` empties it |
@@ -310,6 +312,7 @@ closed set:
 | `unsupported_in_stealth` | the command needs a debug profile | rerun with `--profile debug` |
 | `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings | rerun with `--profile stealth` |
 | `copy_denied` | the person did not approve a login copy | approve the prompt, or run the command yourself |
+| `upload_denied` | the person did not approve an upload from outside the working folder, or a file changed after it was checked | approve the prompt, or upload the file yourself |
 | `adopt_denied` | the person denied `adopt`, or the site is on the blocked list | ask the person, or have them click Share this tab |
 | `no_display` | Linux, and the shell has no X or Wayland display | `DISPLAY=:20 patchrome session`, with a display from the hint |
 | `setup_required` | this machine needs a change before patchrome can run Chrome, such as WSL in NAT networking mode | follow the hint |
@@ -555,7 +558,24 @@ not be shown. No setting skips the prompt.
 These are guard rails for agents that follow the skill, not a security boundary. An agent running as
 your user can copy Chrome's cookie files and open them itself, and none of this would see it.
 
-Limits:
+### Approving uploads
+
+`upload` sends a file inside the caller's working folder without a question. Any other file waits for a person,
+through the same prompts as a login copy: Touch ID, Windows Hello, or on Linux no prompt, a notification and the
+audit log. The prompt names each file, its size and the site that gets it. `upload_denied` means the person
+cancelled or a minute passed. The wait does not count against `--timeout-ms`.
+
+- Real paths are compared, so a symlink in the working folder that leads out of it counts as outside.
+- A working folder that is your home folder, or above it, counts as no working folder: every file asks.
+- The working folder is the one the CLI, `patchrome pipe` or the Node program runs in.
+- Each file is looked up again right before it is sent. One whose real path or size changed since the check is
+  refused with `upload_denied`. A rewrite that keeps the size is not noticed.
+- Every upload from outside is appended to the same audit log, approved or not. No setting skips the prompt.
+
+This is a guard rail too, not a security boundary: an agent running as your user can copy a file into its working
+folder first.
+
+### Limits of login copies
 
 - Google accounts sign in with device-bound sessions, so an imported Google login may be refused.
   Use `login` in patchrome for those.

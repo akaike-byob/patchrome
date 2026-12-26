@@ -16,6 +16,7 @@ import {
   type DaemonSocket,
 } from "./wsl-windows-daemon.ts";
 import {
+  approvalAllowanceMs,
   CommandError,
   type CommandArgs,
   type CommandName,
@@ -163,7 +164,7 @@ export class DaemonConnection {
   async #send(request: CommandRequest): Promise<DaemonResponse> {
     const socket = await this.#connect(request.shouldStartDaemon);
     const id = this.#nextId++;
-    const deadlineMs = request.timeoutMs + daemonStartTimeoutMs;
+    const deadlineMs = request.timeoutMs + approvalAllowanceMs(request.command) + daemonStartTimeoutMs;
     const answered = new Promise<DaemonResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);

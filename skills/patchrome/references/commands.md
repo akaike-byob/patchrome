@@ -77,6 +77,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `scroll up\|down\|left\|right [<px>] [--ref <ref> \| <element> \| --at <x>,<y>] [--hold <keys>]` | wheel over the target, or where the pointer rests; 400 px unless given; off a Mac it rounds to 100 px notches, and the reply states the distance turned; `--hold control` zooms a canvas |
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `select <ref> \| <element> <option>...` | pick options of a `<select>` by label or value, several for a multiple one; an unknown option fails at once and lists up to 20 valid ones. Any other kind of dropdown takes `click` |
+| `upload <ref> \| <element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens. A file outside your working folder waits up to a minute for the user to approve it, so tell them first; `upload_denied` means they refused, or the file changed after the check |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
@@ -116,7 +117,7 @@ or personal profile a ref or locator `click` moves the pointer onto the element 
 | `state save <file>`, `state load <file>` | cookies and localStorage, Playwright storageState format |
 | `state import <site> [--from <chrome-profile>]` | one site's login from the user's everyday Chrome |
 | `state export <site> <file>` | one site's login to a file the user carries to another machine |
-| `audit [--count <n>]` | recent login copies with who approved them, and proxy changes |
+| `audit [--count <n>]` | recent login copies and uploads from outside the working folder, with who approved them, and proxy changes |
 
 ## Proxies
 
@@ -169,7 +170,8 @@ run `patchrome extension install`.
 
 Refused with `unsupported_in_personal`: `login`, `state save|load|export|import`, `open --isolated`, proxy
 changes. Debug commands are refused too. A site on the user's blocked list fails `adopt` with `adopt_denied`,
-and a tab that navigates to one is gone on the next command.
+and a tab that navigates to one is gone on the next command. `upload` needs Allow access to file URLs, which the
+user turns on for the patchrome extension in `chrome://extensions`.
 
 An adopted tab may hold unsaved work: do not reload it, navigate it or close its dialogs unless the user asked.
 

@@ -75,6 +75,8 @@ acting
   fill <ref> <text> | fill <element> <text>
   select <ref> <option>... | select <element> <option>...
         an option is its label or its value; several go to a multiple select
+  upload <ref> <file>... | upload <element> <file>...
+        a file outside the working folder waits for the person to approve it
   type <text>
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
@@ -131,7 +133,7 @@ lifecycle
   session close [session|pattern]
   sessions [pattern]
   daemon status|stop|logs
-  audit [--count <n>]
+  audit [--count <n>]                             recent login copies, uploads from outside, proxy changes
   completions zsh
   help [command]
   version`;
@@ -223,6 +225,7 @@ export function parseCli(
           verb === "click" ||
             verb === "fill" ||
             verb === "select" ||
+            verb === "upload" ||
             verb === "hover" ||
             verb === "drag" ||
             verb === "scroll"
@@ -434,6 +437,13 @@ export function parseCli(
       const { target, listed } = elementThenList("option");
       command = "select";
       args = { ...target, options: listed };
+      break;
+    }
+    case "upload": {
+      refuseUnusedPointerFlags();
+      const { target, listed } = elementThenList("file");
+      command = "upload";
+      args = { ...target, files: listed.map((file) => resolve(file)), workingDir: process.cwd() };
       break;
     }
     case "type":
@@ -839,7 +849,7 @@ export async function localActionData(
       const { entries, unreadableLines } = await readAuditLog(auditLogPathFrom());
       const shown = entries.slice(-action.count);
       const lines = [
-        ...(entries.length === 0 ? ["no copies or proxy changes recorded"] : shown.map(auditLine)),
+        ...(entries.length === 0 ? ["no copies, uploads or proxy changes recorded"] : shown.map(auditLine)),
         ...(unreadableLines.length > 0
           ? [`unreadable lines in ${auditLogPathFrom()}: ${unreadableLines.join(" ")}`]
           : []),

@@ -14,6 +14,7 @@ export const errorCodes = [
   "daemon_outdated",
   "bad_args",
   "copy_denied",
+  "upload_denied",
   "adopt_denied",
   "no_display",
   "setup_required",
@@ -38,6 +39,7 @@ export const commandNames = [
   "scroll",
   "fill",
   "select",
+  "upload",
   "press",
   "type",
   "dialog",
@@ -91,6 +93,14 @@ export function isCommandName(value: string): value is CommandName {
 }
 
 export type CommandArgs = Record<string, string | number | boolean | string[] | undefined>;
+
+// Two people's answers in a row fit: the guard shows one prompt at a time, so an upload may wait behind another.
+export const uploadApprovalLimitMs = 120_000;
+
+// Time a command may spend waiting for a person on top of --timeout-ms, which is about the page alone.
+export function approvalAllowanceMs(command: CommandName): number {
+  return command === "upload" ? uploadApprovalLimitMs : 0;
+}
 
 export interface DaemonRequest {
   id: number;
@@ -158,6 +168,7 @@ export function exitCodeFor(code: ErrorCode): number {
     case "daemon_unreachable":
     case "daemon_outdated":
     case "copy_denied":
+    case "upload_denied":
     case "adopt_denied":
     case "no_display":
     case "setup_required":
