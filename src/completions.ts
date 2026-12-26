@@ -133,7 +133,8 @@ _patchrome() {
         download) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '--out[write to a file]:file:_files' ;;
         upload) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '*:file:_files' ;;
         snapshot) _arguments $locator_args '--viewport[only what the viewport shows]' '--ref[ref from the latest snapshot]:ref:' '--inline[print the value]' '--out[write to a file]:file:_files' ;;
-        text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        text) _arguments $locator_args '--pages[pages of a PDF]:pages, such as 1,5-6:' '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         run) _arguments '1:script:_files -g "*.(ts|js|mts|mjs)"' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
         dialog) _values 'answer' accept dismiss ;;

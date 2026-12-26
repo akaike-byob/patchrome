@@ -6,10 +6,10 @@ allowed-tools: Bash(npx -y patchrome@latest:*)
 
 # Browser from the CLI (`patchrome`)
 
-The first call starts one headed Chrome per profile. Other agent sessions share it; you see only your own tabs.
+One headed Chrome runs per profile. Other agent sessions share it; you see only your own tabs.
 
-Always run `npx -y patchrome@latest <command>`, never a bare `patchrome`, even one on PATH. Below, in the
-references and in hints, `patchrome` is short for that.
+Always run `npx -y patchrome@latest <command>`, never a bare `patchrome`. Below, in the references
+and in hints, `patchrome` is short for that.
 
 ## The loop
 
@@ -29,12 +29,13 @@ Copy refs exactly from a `[ref=...]` in the latest snapshot. A locator works any
 survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or
 `--selector <css>`, with `--exact`, `--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
 
-A big page: `snapshot --viewport` keeps what shows now, `snapshot --ref @f1e6` one element and its contents.
+A big page: `snapshot --viewport` keeps what shows now, `snapshot --ref @f1e6` one element.
 `[more below]` marks a list that scrolls: `scroll down --ref <its ref>`.
 Dropdown: `select <element> <option>`. Files: `upload <element> <file>`, `download <element>`.
+A PDF in the tab: `text --pages 3-4`.
 `opened: t4` in a reply is a new tab: `switch t4`.
 
-Several steps you already know: send one script. `browser` drives your current tab, with a method per command.
+Several steps you already know: one script. `browser` drives your current tab, a method per command.
 
 ```bash
 npx -y patchrome@latest run - <<'EOF'
@@ -71,7 +72,7 @@ Your own localhost app: add `--profile debug` to every call; `console`, `errors`
 - Never solve a CAPTCHA yourself. When `challenge` reports `pending`, tell the user and run
   `challenge --handoff`.
 - A 2FA code, a consent screen, a payment check: tell the user, then `handoff "<what to do>"`. It waits
-  up to 10 min; if your shell ends first, run it again to get the answer.
+  up to 10 min; if your shell ends first, run it again for the answer.
 - Logins are shared by every session in the profile: never log out of a site another agent may use.
 - Never run `daemon stop` or `session close <other session>` unless the user asks.
 - Proxy rules route every session in the profile: change them only when the user asks. Never put a
@@ -91,7 +92,7 @@ Exit code 0 ok, 1 command error, 2 bad usage. `--json` errors carry a `code`:
 | `navigation_failed` | DNS, TLS or connection: check the URL, retry once |
 | `daemon_unreachable` | `patchrome daemon logs`; the next command restarts it |
 | `daemon_outdated` | rerun through `npx`; if that fails, tell the user |
-| `bad_args` | wrong usage, a JS error, a bad schema or selector: read the message and hint |
+| `bad_args` | wrong usage, a JS error, a bad schema: read the message and hint |
 | `unsupported_in_stealth` | needs `--profile debug`, which is only for your own apps |
 | `unsupported_in_personal` | not for the user's own Chrome: use the stealth profile |
 | `copy_denied`, `upload_denied`, `adopt_denied`, `handoff_declined` | the user refused: tell them, do not retry |

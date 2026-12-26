@@ -57,6 +57,7 @@ reading
         the whole page, what the viewport shows, or one element and what is in it
   screenshot [--full] [<element>] [--out <file> | <file>]
   text [<element>] [--inline | --out <file>]
+  text [--pages 3 | 3-4 | 1,5-6] [--inline | --out <file>]                         a tab that shows a PDF
   eval <js> | --file <script.js> | - [--main-world] [--inline | --out <file>]      - reads the script from stdin
   extract <schema.json|inline-json> [<element>] [--inline | --out <file>]
 
@@ -374,7 +375,7 @@ export function parseCli(
     case "text":
       refuseExtra(0);
       command = "text";
-      args = { ...element, inline: values.inline, out };
+      args = { ...element, pages: values.pages, inline: values.inline, out };
       break;
     case "eval": {
       refuseExtra(1);

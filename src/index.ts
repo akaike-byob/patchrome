@@ -241,9 +241,10 @@ export class Patchrome {
     return this.#ask(replySchemas.tabState, "type", [], [text], options);
   }
 
-  // The visible text of the element, or of the page.
-  async text(element?: PageElement, options: CommandOptions = {}): Promise<string> {
-    const flags = [...optionalElement(element), "--inline"];
+  // The visible text of the element, or of the page. In a tab that shows a PDF, the text of its pages, each after a
+  // line such as `--- page 3 ---`; `pages` picks some of them, as in "1,5-6".
+  async text(element?: PageElement, options: CommandOptions & { pages?: string } = {}): Promise<string> {
+    const flags = [...optionalElement(element), ...flag("pages", options.pages), "--inline"];
     return (await this.#ask(replySchemas.text, "text", flags, [], options)).text;
   }
 

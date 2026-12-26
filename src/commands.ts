@@ -67,6 +67,8 @@ import {
   type DaemonStreamLine,
 } from "./protocol.ts";
 import { describeEdges, surveySnapshot } from "./partial-snapshot.ts";
+import { describePages, parsePageRanges, type PageRange } from "./pdf-pages.ts";
+import { pdfBytesOf, readPdfText, showsPdf } from "./pdf-tab.ts";
 import { parseProtocolSchema, protocolHelp } from "./protocol-help.ts";
 import { locatorForRef, requestUrlGlob, type ReplayHint } from "./history.ts";
 import { parseRef, refsIn } from "./refs.ts";
@@ -622,7 +624,26 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
     }
     case "text": {
       const tab = ctx.registry.currentTab(session);
-      const locator = optionalElement(tab, args) ?? tab.page.locator("body");
+      const ranges = parsePageRanges(args.pages);
+      const element = optionalElement(tab, args);
+      if (ranges !== undefined && element !== undefined)
+        throw new CommandError("bad_args", "text takes --pages or one element, not both");
+      if (await guardTab(tab, () => showsPdf(tab.page))) {
+        if (element !== undefined)
+          throw new CommandError(
+            "bad_args",
+            `${tab.id} shows a PDF, which has no elements to read`,
+            "leave the element out, and pick pages with --pages",
+          );
+        return pdfText(ctx, call, tab, ranges);
+      }
+      if (ranges !== undefined)
+        throw new CommandError(
+          "bad_args",
+          `--pages works on a PDF, and ${tab.id} shows a web page`,
+          "leave --pages out, or open the PDF in the tab first",
+        );
+      const locator = element ?? tab.page.locator("body");
       const text = await guardTab(tab, () => locator.innerText({ timeout: timeoutMs }));
       return {
         ...(await deliver(ctx, session, args, {
@@ -1713,6 +1734,39 @@ async function snapshotElement(tab: Tab, target: ElementTarget, timeoutMs: numbe
   const again = await takeElement();
   tab.generations.recordSnapshot(page, refsIn(again));
   return again;
+}
+
+async function pdfText(
+  ctx: CommandContext,
+  { session, args, timeoutMs }: CommandCall,
+  tab: Tab,
+  ranges: PageRange[] | undefined,
+): Promise<CommandData> {
+  const deadlineAtMs = Date.now() + timeoutMs;
+  const bytes = await guardTab(tab, () => pdfBytesOf(tab.page, () => ctx.engine.openCdpSession(tab.page), timeoutMs));
+  const { pageCount, pages } = await readPdfText(bytes, ranges, Math.max(deadlineAtMs - Date.now(), 1));
+  const text = pages.map((read) => `--- page ${read.page} ---\n${read.text}`).join("\n\n");
+  const printed = pages.map((read) => read.page);
+  const blank = pages.filter((read) => read.text === "").map((read) => read.page);
+  const written = await deliver(ctx, session, args, {
+    field: "text",
+    value: text,
+    content: text,
+    prefix: `text-${tab.id}`,
+    extension: "txt",
+  });
+  return {
+    lines: [
+      `pdf: ${pageCount} page${pageCount === 1 ? "" : "s"}, printed ${describePages(printed)}`,
+      ...(blank.length === 0
+        ? []
+        : [
+            `note: no text on page ${describePages(blank)}, which may be a scan: scroll to it and read a \`patchrome screenshot\``,
+          ]),
+      ...written.lines,
+    ],
+    fields: { ...written.fields, pdf: { pageCount, pages: printed, pagesWithoutText: blank } },
+  };
 }
 
 function siteOf(url: string): string {

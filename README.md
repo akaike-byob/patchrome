@@ -231,6 +231,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
 | `handoff <reason>` | raise the tab and ask you, in a small window, to do one step in it |
 | `text [<element>] [--inline\|--out <file>]` | visible text; over 2 KB goes to a file |
+| `text [--pages 3\|3-4\|1,5-6]` | in a tab that shows a PDF: the text of its pages |
 | `screenshot [--full] [<element>] [--out <file>\|<file>]` | PNG to a file |
 | `eval <js> [--main-world] [--inline\|--out <file>]` | run JS, print JSON |
 | `eval --file <script.js>`, `eval -` | run a script from a file or stdin |
@@ -346,6 +347,25 @@ A stale ref fails at once. Plain Playwright would wait out the full timeout on i
 session folder gets `-2`, `-3` and so on, while `--out` replaces the file it names. The timeout covers the whole
 command: a download still running when it ends is cancelled. When the click starts no download, the command
 fails with `timeout`, and the hint names the new tab if the click opened one.
+
+### PDFs
+
+In a tab that shows a PDF, `text` prints the file's text, all of it or the pages in `--pages`:
+
+```bash
+patchrome open https://example.com/report.pdf
+patchrome text --pages 3-4
+# pdf: 12 pages, printed 3-4
+# --- page 3 ---
+# ...
+```
+
+patchrome reads the bytes that Chrome's viewer already loaded. When Chrome no longer holds them, it has Chrome load the
+file again for the tab, with the tab's cookies, proxy and isolated session. A PDF can have up to 50 MB. A separate
+process parses it with [unpdf](https://github.com/unjs/unpdf), which runs no script from the file, and it ends when
+the command's timeout does. Text comes in the order the file draws it: most two-column files read column by column,
+and one drawn row by row reads across. A page without text, such as a scan, gets a `note:`; read it with `screenshot`.
+A file locked with a password, a damaged file and a page past the last are `bad_args`.
 
 ### The pointer
 

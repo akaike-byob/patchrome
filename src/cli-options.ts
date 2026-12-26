@@ -12,6 +12,7 @@ export const cliOptions = {
   inline: { type: "boolean", default: false },
   full: { type: "boolean", default: false },
   viewport: { type: "boolean", default: false },
+  pages: { type: "string" },
   ref: { type: "string" },
   "main-world": { type: "boolean", default: false },
   url: { type: "string" },

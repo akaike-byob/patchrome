@@ -13,6 +13,7 @@ import { hostPromptsFor } from "./host-prompts.ts";
 import { restoreSession, runCommand, type CommandCall, type CommandContext } from "./commands.ts";
 import { chromeHostFor, PatchrightEngine, type BrowserEngine } from "./engine.ts";
 import { PersonalChromeEngine } from "./personal-chrome-engine.ts";
+import { noteViewerStreams } from "./pdf-tab.ts";
 import { chromeLaunchError, listDisplays, resolveDisplay } from "./display.ts";
 import { PopupFocusReturn } from "./focus.ts";
 import { PageDiagnostics } from "./diagnostics.ts";
@@ -192,6 +193,7 @@ export async function runDaemon(
   const registry = new SessionRegistry(
     (tab) => {
       network.record(tab);
+      noteViewerStreams(tab.page);
       routes.track(tab);
       tab.page.on("framenavigated", (frame) => {
         // An address the person lands on can carry a code too.

@@ -62,6 +62,7 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `snapshot --viewport` | only what the viewport shows now; the last line says how much of the page lies above and below |
 | `snapshot --ref <ref> \| <element>` | one element and everything in it |
 | `text [<element>] [--inline \| --out <file>]` | visible text of the page or one element |
+| `text [--pages 3 \| 3-4 \| 1,5-6]` | in a tab that shows a PDF: the text of its pages, all of them without `--pages` |
 | `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file; without `--full` or an element, one image pixel is one `--at` pixel |
 | `eval <js> [--main-world] [--inline \| --out <file>]` | JS expression, prints JSON; `--json` puts it under `value` |
 | `eval --file <script.js>`, `eval -` | the script from a file or stdin, so shell quoting cannot break it |
@@ -72,6 +73,10 @@ On a big page, `--viewport` or one element costs a fraction of the whole tree: 2
 has not navigated. `[more below]`, `[more above]`, `[more left]` and `[more right]` on a line mark a container that
 scrolls and hides content there: `scroll down --ref <its ref>`, then snapshot again. A long list may load the hidden
 part only then.
+
+A PDF's text starts with `pdf: 12 pages, printed 3-4`, and `--- page 3 ---` comes before each page. A `note:` names
+pages without text, which are usually scans: scroll to one and read a `screenshot`. Two columns that the file draws
+row by row read across. A PDF over 50 MB or locked with a password is `bad_args`.
 
 `eval` runs in an isolated world: the DOM works, page globals (`window.myApp`) read as undefined.
 `--main-world` sees them but runs inside the page's own realm, which a protected site can notice.

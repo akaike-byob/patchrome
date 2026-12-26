@@ -83,7 +83,7 @@ tabs the page opened.
 | `upload(element, file)`: one path or a list | the tab and `files: [{ path, bytes, isOutsideWorkingDir }]` |
 | `download(element, { out })` | `{ path, bytes, source }` |
 | `snapshot({ viewport: true })` or `snapshot({ element })` | `{ text, url, title, refCount, viewport }` |
-| `text(element?)` | a string |
+| `text(element?)`; `text(undefined, { pages: "3-4" })` in a tab that shows a PDF | a string |
 | `eval(js, { mainWorld })` | the value, typed `unknown` |
 | `extract(schema, { element })` | the rows; each field is a string, `null` or a list |
 | `wait(condition, { gone })`: an element, `{ url }`, `{ title }` or `{ load }`; `wait(500)` pauses | the tab and `waitedMs` |
