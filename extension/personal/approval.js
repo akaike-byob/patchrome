@@ -4,7 +4,7 @@ for (const button of document.querySelectorAll("button[data-decision]")) {
   button.addEventListener("click", () =>
     chrome.runtime.sendMessage({
       kind: "adoptDecision",
-      approvalId: query.get("approvalId"),
+      questionId: query.get("questionId"),
       decision: button.dataset.decision,
     }),
   );

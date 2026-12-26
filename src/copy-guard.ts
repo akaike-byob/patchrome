@@ -30,6 +30,16 @@ export interface CopyRequest {
   origins: string[];
 }
 
+// Files an agent sends to a site from outside the folder it works in.
+export interface UploadRequest {
+  kind: "upload";
+  session: string;
+  files: Array<{ path: string; bytes: number }>;
+  destination: string;
+}
+
+export type ApprovalRequest = CopyRequest | UploadRequest;
+
 // A desktop either asks a person, or has no prompt a script cannot click and lets copies through on the record.
 export type HostPrompts =
   | {
@@ -68,6 +78,18 @@ const copyAuditEntrySchema = z.object({
 });
 export type CopyAuditEntry = z.infer<typeof copyAuditEntrySchema>;
 
+const uploadAuditEntrySchema = z.object({
+  atUtc: z.string(),
+  profile: z.string(),
+  kind: z.literal("upload"),
+  session: z.string(),
+  files: z.array(z.object({ path: z.string(), bytes: z.number() })),
+  destination: z.string(),
+  decision: z.enum(copyDecisions),
+  detail: z.string().optional(),
+});
+export type UploadAuditEntry = z.infer<typeof uploadAuditEntrySchema>;
+
 const proxyAuditEntrySchema = z.object({
   atUtc: z.string(),
   profile: z.string(),
@@ -77,7 +99,7 @@ const proxyAuditEntrySchema = z.object({
 });
 export type ProxyAuditEntry = z.infer<typeof proxyAuditEntrySchema>;
 
-const auditEntrySchema = z.union([copyAuditEntrySchema, proxyAuditEntrySchema]);
+const auditEntrySchema = z.union([copyAuditEntrySchema, uploadAuditEntrySchema, proxyAuditEntrySchema]);
 export type AuditEntry = z.infer<typeof auditEntrySchema>;
 
 export interface CopyGuardOptions {
@@ -97,7 +119,7 @@ export class CopyGuard {
     this.#options = options;
   }
 
-  async requireApproval(request: CopyRequest): Promise<void> {
+  async requireApproval(request: ApprovalRequest): Promise<void> {
     const turn = this.#turns.then(() => this.#decide(request));
     this.#turns = turn.catch(() => {});
     const { decision, detail } = await turn;
@@ -108,10 +130,9 @@ export class CopyGuard {
       case "denied":
       case "timed_out":
       case "unavailable":
-        throw new CommandError(
-          "copy_denied",
-          `${describeCopy(request)} was not approved: ${decision.replace("_", " ")}${detail === undefined ? "" : `, ${detail}`}`,
-          "the user must approve this copy at the prompt; tell them, and do not retry or copy the data another way",
+        throw deniedError(
+          request,
+          `${describeRequest(request)} was not approved: ${decision.replace("_", " ")}${detail === undefined ? "" : `, ${detail}`}`,
         );
       case "not_asked":
         throw new Error(`a ${request.kind} approval cannot end as not_asked`);
@@ -123,7 +144,7 @@ export class CopyGuard {
     await this.#notify(request, "not_asked");
   }
 
-  async #decide(request: CopyRequest): Promise<{ decision: CopyDecision; detail: string | undefined }> {
+  async #decide(request: ApprovalRequest): Promise<{ decision: CopyDecision; detail: string | undefined }> {
     const { decision, detail } = await this.#answer(request);
     // Fails the command when the record cannot be written: an unrecorded copy is what the log exists to prevent.
     await this.#record(request, decision, detail);
@@ -131,7 +152,7 @@ export class CopyGuard {
     return { decision, detail };
   }
 
-  async #answer(request: CopyRequest): Promise<{ decision: CopyDecision; detail: string | undefined }> {
+  async #answer(request: ApprovalRequest): Promise<{ decision: CopyDecision; detail: string | undefined }> {
     const prompts = this.#options.prompts;
     switch (prompts.approval) {
       case "unprompted":
@@ -148,30 +169,51 @@ export class CopyGuard {
     }
   }
 
-  async #record(request: CopyRequest, decision: CopyDecision, detail: string | undefined): Promise<void> {
-    const entry: CopyAuditEntry = {
+  async #record(request: ApprovalRequest, decision: CopyDecision, detail: string | undefined): Promise<void> {
+    const { site, ...recorded } = { site: undefined, ...request };
+    await appendAuditEntry(this.#options.auditLogPath, {
       atUtc: new Date((this.#options.nowMs ?? Date.now)()).toISOString(),
       profile: this.#options.profile,
-      kind: request.kind,
-      session: request.session,
-      source: request.source,
-      target: request.target,
-      ...(request.site === undefined ? {} : { site: request.site }),
-      cookies: request.cookies,
-      origins: request.origins,
+      ...recorded,
+      ...(site === undefined ? {} : { site }),
       decision,
       ...(detail === undefined ? {} : { detail }),
-    };
-    await appendAuditEntry(this.#options.auditLogPath, entry);
-    this.#options.log(`copy ${decision}: ${describeCopy(request)} for ${request.session}`);
+    });
+    this.#options.log(`${nounFor(request)} ${decision}: ${describeRequest(request)} for ${request.session}`);
   }
 
   // A person who just answered the prompt already knows; everything else gets a notification.
-  async #notify(request: CopyRequest, decision: CopyDecision): Promise<void> {
+  async #notify(request: ApprovalRequest, decision: CopyDecision): Promise<void> {
     if (!shouldNotify(decision)) return;
     await this.#options.prompts
-      .notify(`patchrome copy ${decision.replace("_", " ")}`, `${request.session}: ${describeCopy(request)}`)
-      .catch((err: unknown) => this.#options.log(`copy notification failed: ${String(err).split("\n")[0]}`));
+      .notify(
+        `patchrome ${nounFor(request)} ${decision.replace("_", " ")}`,
+        `${request.session}: ${describeRequest(request)}`,
+      )
+      .catch((err: unknown) =>
+        this.#options.log(`${nounFor(request)} notification failed: ${String(err).split("\n")[0]}`),
+      );
+  }
+}
+
+function nounFor(request: ApprovalRequest): "copy" | "upload" {
+  return request.kind === "upload" ? "upload" : "copy";
+}
+
+function deniedError(request: ApprovalRequest, message: string): CommandError {
+  switch (nounFor(request)) {
+    case "copy":
+      return new CommandError(
+        "copy_denied",
+        message,
+        "the user must approve this copy at the prompt; tell them, and do not retry or copy the data another way",
+      );
+    case "upload":
+      return new CommandError(
+        "upload_denied",
+        message,
+        "the user must approve a file from outside the working folder at the prompt; tell them, and do not retry, move the file or send it another way",
+      );
   }
 }
 
@@ -211,10 +253,16 @@ export function describeCopy(request: CopyRequest): string {
   }
 }
 
+function describeRequest(request: ApprovalRequest): string {
+  if (request.kind !== "upload") return describeCopy(request);
+  const files = request.files.map((file) => `${file.path} (${plural(file.bytes, "byte")})`).join(", ");
+  return `upload ${files} to ${request.destination}`;
+}
+
 // macOS shows this after "patchrome is trying to", Windows Hello shows it as the dialog's message.
-export function approvalReason(request: CopyRequest): string {
+export function approvalReason(request: ApprovalRequest): string {
   const home = homedir();
-  const described = describeCopy(request).replaceAll(`${home}/`, "~/");
+  const described = describeRequest(request).replaceAll(`${home}/`, "~/");
   return `${described}. Asked by agent session ${request.session}.`;
 }
 
@@ -260,5 +308,5 @@ export async function readAuditLog(path: string): Promise<{ entries: AuditEntry[
 
 export function auditLine(entry: AuditEntry): string {
   if ("change" in entry) return `${entry.atUtc} proxy ${entry.session}: ${entry.change}`;
-  return `${entry.atUtc} ${entry.decision} ${entry.session}: ${describeCopy({ ...entry, site: entry.site })}${entry.detail === undefined ? "" : ` (${entry.detail})`}`;
+  return `${entry.atUtc} ${entry.decision} ${entry.session}: ${describeRequest(entry.kind === "upload" ? entry : { ...entry, site: entry.site })}${entry.detail === undefined ? "" : ` (${entry.detail})`}`;
 }

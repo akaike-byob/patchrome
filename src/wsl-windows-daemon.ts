@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import { currentBuildId } from "./build-id.ts";
 import { detectHostPlatform } from "./host-platform.ts";
 import { CommandError } from "./protocol.ts";
+import { isSameOrInside } from "./uploads.ts";
 
 const run = promisify(execFile);
 // A first run downloads the Windows package through npx before it can answer.
@@ -74,11 +75,21 @@ export async function startWindowsDaemon(profile: string, env: NodeJS.ProcessEnv
   const { file, args } = windowsCliCommand(env);
   const { stdout } = await run(file, [...args, "__daemon-endpoint", "--profile", profile, "--start"], {
     cwd: windowsDriveDir(),
+    env: withDaemonSettings(env),
     timeout: windowsCliTimeoutMs,
   }).catch((err: unknown) => {
     throw windowsCliFailure(err);
   });
   rememberCacheRoots(stdout, env);
+}
+
+// What a daemon reads from its environment when it starts.
+const daemonSettings = ["PATCHROME_POINTER", "PATCHROME_IDLE_MS", "PATCHROME_SESSION_IDLE_MS"];
+
+// WSL hands a Windows program only the variables that WSLENV names.
+function withDaemonSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const passedOn = [env.WSLENV, ...daemonSettings.filter((name) => env[name] !== undefined)];
+  return { ...env, WSLENV: passedOn.filter((entry) => entry !== undefined && entry !== "").join(":") };
 }
 
 // Runs the words on the Windows patchrome with this terminal, and gives back its exit code.
@@ -161,6 +172,9 @@ export function toWslPath(windowsPath: string, env: NodeJS.ProcessEnv): string {
 
 // The request arguments that name a file. The CLI makes them absolute; the daemon on Windows opens them.
 const filePathArgs = ["out", "file", "schema", "from", "chromeUserDataDir"] as const;
+// The arguments whose real place decides whether a person is asked. Windows may not follow a symlink made in WSL,
+// and does not know the home folder there, so both questions are settled on this side.
+const uploadPathArgs = ["files", "workingDir"] as const;
 
 // The daemon echoes the paths it was given and names the files it wrote under its cache folder. Only those
 // two kinds are rewritten, so a Windows path in a page's own text reaches the caller as the page wrote it.
@@ -180,6 +194,17 @@ export function rewritePathsForWindows(args: Record<string, unknown>, env: NodeJ
     windowsArgs[name] = windowsPath;
     sentPaths.push({ windowsPath, wslPath });
   }
+  const sendRealPath = (wslPath: string) => {
+    const windowsPath = toWindowsPath(realPathOf(wslPath), env);
+    sentPaths.push({ windowsPath, wslPath });
+    return windowsPath;
+  };
+  for (const name of uploadPathArgs) {
+    const given = args[name];
+    if (Array.isArray(given)) windowsArgs[name] = given.map((path) => sendRealPath(String(path)));
+    else if (typeof given === "string")
+      windowsArgs[name] = isSameOrInside(realPathOf(given), realPathOf(homedir())) ? undefined : sendRealPath(given);
+  }
   const underCacheRoot = new RegExp(`${windowsCacheRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\\\[^\\s"']*`, "gi");
   return {
     args: windowsArgs,
@@ -188,6 +213,15 @@ export function rewritePathsForWindows(args: Record<string, unknown>, env: NodeJ
         .reduce((rewritten, { windowsPath, wslPath }) => rewritten.replaceAll(windowsPath, wslPath), text)
         .replace(underCacheRoot, (windowsPath) => toWslPath(windowsPath, env)),
   };
+}
+
+// A path that does not resolve goes on as it is, and the daemon reports it.
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 // What a request needs from a connection to the daemon, whether a socket or the relay below carries it.

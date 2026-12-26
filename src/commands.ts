@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Cookie, Dialog, Locator, Page } from "patchright";
+import type { Cookie, Dialog, Download, FileChooser, Locator, Page } from "patchright";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -24,6 +24,9 @@ import {
 import type { CopyGuard } from "./copy-guard.ts";
 import { consoleLine, isAtLeast, parseConsoleLevel, type PageDiagnostics } from "./diagnostics.ts";
 import type { BrowserEngine } from "./engine.ts";
+import { detectHostPlatform } from "./host-platform.ts";
+import { longestHandoffReason, type Handoffs, type HandoffOutcome } from "./handoffs.ts";
+import { freeFilePath, safeFileName, shownSourceUrl } from "./downloads.ts";
 import { extractRowsInPage, parseExtractSchema } from "./extract.ts";
 import { isNamePattern, nameGlobMatches, urlGlobMatches } from "./glob.ts";
 import { buildHar, type HarBody } from "./har.ts";
@@ -58,13 +61,18 @@ import {
 } from "./proxy-rules.ts";
 import {
   CommandError,
+  uploadApprovalLimitMs,
   type CommandArgs,
   type CommandData,
   type CommandName,
   type DaemonStreamLine,
 } from "./protocol.ts";
+import { describeEdges, surveySnapshot } from "./partial-snapshot.ts";
+import { describePages, parsePageRanges, type PageRange } from "./pdf-pages.ts";
+import { pdfBytesOf, readPdfText, showsPdf } from "./pdf-tab.ts";
 import { parseProtocolSchema, protocolHelp } from "./protocol-help.ts";
 import { locatorForRef, requestUrlGlob, type ReplayHint } from "./history.ts";
+import { raiseRequestWindow } from "./request-window.ts";
 import { parseRef, refsIn } from "./refs.ts";
 import type { RouteRule, RouteTable } from "./routes.ts";
 import { z } from "zod";
@@ -76,6 +84,7 @@ import {
   clickPoint,
   describePoint,
   dragBetween,
+  fadePointerNote,
   gesturesSettled,
   hoverPoint,
   keyName,
@@ -85,11 +94,13 @@ import {
   parseDragDestination,
   parseHeldKeys,
   parseMouseButton,
+  parsePointerNote,
   parseScrollDirection,
   pointerPosition,
   pressHoldMs,
   shortestDragPx,
   showClick,
+  showPointerNote,
   wheelBy,
   type ViewportPoint,
 } from "./pointer.ts";
@@ -103,6 +114,8 @@ import {
   typeLikeAPerson,
   type Target,
 } from "./targets.ts";
+import { matchOptions, readSelectInPage } from "./select-options.ts";
+import { filesOutside, readUploadFiles, readUploadTargetInPage, requireUnchanged, type UploadFile } from "./uploads.ts";
 import { describeWaitCondition, parseWaitCondition, waitForCondition } from "./wait.ts";
 
 // Output past this size goes to a file in the session folder, and stdout carries the path.
@@ -136,6 +149,13 @@ export interface CommandContext {
   // Sessions saved before a daemon restart that no command has reopened yet.
   savedSessionNames: () => string[];
   forgetSavedSession: (session: string) => void;
+  handoffs: Handoffs;
+  // Runs work in the call's turn among its session's commands, after the session's saved tabs have reopened. For a
+  // command that itself runs outside the queue. reopenedNote says that parked tabs were reloaded for it.
+  inSessionQueue: <T>(
+    call: Pick<CommandCall, "session" | "command" | "args" | "timeoutMs">,
+    work: () => Promise<T>,
+  ) => Promise<{ value: T; reopenedNote: string | undefined }>;
   copyGuard: CopyGuard;
   proxy: ProxyRouting;
   // Certificates Node trusts for `proxy test` in place of the system's; set only by tests in the daemon's process.
@@ -157,6 +177,18 @@ const adoptAnswerMarginMs = 2000;
 const crowdedSessionTabCount = 6;
 
 export async function runCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
+  if (call.args.note === undefined) return answerCommand(ctx, call);
+  // Read before anything moves, so a note that is refused leaves the page alone.
+  parsePointerNote(call.args.note);
+  const { page } = ctx.registry.currentTab(call.session);
+  try {
+    return await answerCommand(ctx, call);
+  } finally {
+    fadePointerNote(page);
+  }
+}
+
+async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
   const { session, args, timeoutMs } = call;
   requireAvailableInMode(ctx, call.command, args);
   switch (call.command) {
@@ -281,13 +313,25 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "snapshot": {
       const tab = ctx.registry.currentTab(session);
-      // The page-level snapshot descends into iframes, cross-site ones included, and prefixes their refs.
-      const snapshot = await guardTab(tab, () => tab.page.ariaSnapshot({ mode: "ai", timeout: timeoutMs }));
-      tab.generations.recordSnapshot(snapshot);
+      const isViewportOnly = args.viewport === true;
+      const isElementGiven = targetFlagNames.some((name) => args[name] !== undefined && args[name] !== false);
+      if (isViewportOnly && isElementGiven)
+        throw new CommandError("bad_args", "snapshot takes --viewport or one element, not both");
+      const taken = isElementGiven
+        ? await snapshotElement(tab, parseElementTarget(args, "snapshot"), timeoutMs)
+        : await snapshotPage(tab, timeoutMs);
+      const { text: snapshot, edges } = await guardTab(tab, () =>
+        surveySnapshot(tab.page, taken, { isViewportOnly, timeoutMs }),
+      );
       const refCount = refsIn(snapshot).size;
       const title = await tab.page.title();
-      const page = { url: tab.page.url(), title, refCount };
-      const pageLines = [`url: ${page.url}`, `title: ${title}`, `refs: ${refCount}`];
+      const page = { url: tab.page.url(), title, refCount, ...(isViewportOnly ? { viewport: edges } : {}) };
+      const pageLines = [
+        `url: ${page.url}`,
+        `title: ${title}`,
+        `refs: ${refCount}`,
+        ...(isViewportOnly ? [`viewport: ${describeEdges(edges)}`] : []),
+      ];
       if (args.inline === true) return { lines: [...pageLines, snapshot], fields: { ...page, snapshot } };
       const path = await outputPath(ctx, session, args, `snapshot-${tab.id}`, "yml");
       await writeFile(path, snapshot);
@@ -299,32 +343,12 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const button = parseMouseButton(args.button);
       const held = parseHeldKeys(args.hold);
       const clickCount = args.double === true ? 2 : 1;
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       if (target.kind === "point") {
         const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
         await actOnTab(tab, () => clickPoint(tab.page, aim.point, { button, heldKeys: held, clickCount }));
       } else {
-        const locator = targetLocator(tab, target);
-        // A pointer that jumps onto an element and presses at once is what a script does. The pointer
-        // travels there first; Patchright then checks the element takes the click and presses where it stopped.
-        const approach = travelsBeforeClick(ctx.mode)
-          ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
-          : undefined;
-        await actOnTab(tab, async () => {
-          if (approach !== undefined) await hoverPoint(tab.page, approach.point, approach.widthPx);
-          await locator
-            .click({
-              timeout: timeoutMs,
-              button,
-              clickCount,
-              modifiers: held.map(keyName),
-              delay: pressHoldMs(),
-              ...(approach?.offsetInPaddingBox === undefined ? {} : { position: approach.offsetInPaddingBox }),
-            })
-            .catch((err: unknown) => explainActionTimeout(err, locator, target));
-          await notePointerAfterClick(tab, locator, approach);
-          showClick(tab.page, button, clickCount);
-        });
+        await clickElement(ctx, tab, target, { button, heldKeys: held, clickCount }, timeoutMs);
       }
       const how = `${clickCount === 2 ? "double-" : ""}${button === "left" ? "" : `${button}-`}clicked`;
       return { ...(await describeTab(tab, `${how} ${describeTarget(target)}`)), replay: refReplay(tab, target) };
@@ -332,7 +356,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     case "hover": {
       const tab = ctx.registry.currentTab(session);
       const target = parseTarget(args, { allowsPoint: true });
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
       await actOnTab(tab, () => hoverPoint(tab.page, aim.point, aim.widthPx));
       return {
@@ -346,7 +370,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const button = parseMouseButton(args.button);
       const held = parseHeldKeys(args.hold);
       const destination = parseDragDestination(requiredString(args, "to"));
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
       const to = (await aimAt(tab, destination, timeoutMs, { scrollsIntoView: true })).point;
       // Bringing the destination into view can scroll the source away, so the source is aimed at again
@@ -371,7 +395,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const distancePx = parseScrollDistancePx(args.distancePx);
       const isAimed = targetFlagNames.some((name) => args[name] !== undefined && args[name] !== false);
       const target = isAimed ? parseTarget(args, { allowsPoint: true }) : undefined;
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       // The wheel scrolls whatever lies under the pointer, so a tab that has none yet gets one mid-page.
       const aim =
         target !== undefined
@@ -395,8 +419,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "fill": {
       const tab = ctx.registry.currentTab(session);
-      const target = parseTarget(args, { allowsPoint: false });
-      if (target.kind === "point") throw new CommandError("bad_args", "fill needs a ref or a locator");
+      const target = parseElementTarget(args, "fill");
       const locator = targetLocator(tab, target);
       await actOnTab(tab, () =>
         locator
@@ -419,6 +442,104 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       return {
         ...(await describeTab(tab, `filled ${describeTarget(target)}`)),
         replay: { ...refReplay(tab, target), isSecretText },
+      };
+    }
+    case "select": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "select");
+      const wanted = requiredList(args, "options");
+      const locator = targetLocator(tab, target);
+      const select = await guardTab(tab, () =>
+        locator
+          .evaluate(readSelectInPage, undefined, { timeout: timeoutMs }, true)
+          .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+      );
+      if (!select.isSelect)
+        throw new CommandError(
+          "bad_args",
+          `${describeTarget(target)} is a <${select.tagName}>, not a <select>`,
+          "use `patchrome click` to open it, then `patchrome click` on the option",
+        );
+      if (!select.isMultiple && wanted.length > 1)
+        throw new CommandError(
+          "bad_args",
+          `${describeTarget(target)} takes one option, got ${wanted.length}`,
+          "quote an option that has spaces in it",
+        );
+      const chosen = matchOptions(select.options, wanted, describeTarget(target));
+      await actOnTab(tab, () =>
+        locator
+          .selectOption(
+            chosen.map(({ index, value }) => ({ index, value })),
+            { timeout: timeoutMs },
+          )
+          .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+      );
+      const described = await describeTab(
+        tab,
+        `selected ${chosen.map((option) => JSON.stringify(option.label)).join(", ")} in ${describeTarget(target)}`,
+      );
+      return {
+        lines: described.lines,
+        fields: { ...described.fields, selected: chosen.map(({ label, value }) => ({ label, value })) },
+        replay: refReplay(tab, target),
+      };
+    }
+    case "upload": {
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "upload");
+      const files = await readUploadFiles(requiredList(args, "files"));
+      const { isFileInput, isMultiple, origin } = await readUploadTarget(tab, target, timeoutMs);
+      if (isFileInput && !isMultiple) requireOneFile(files, target);
+      const outside = await filesOutside(optionalString(args, "workingDir"), files);
+      if (outside.length > 0) await approveUpload(ctx, tab, target, { files: outside, destination: origin }, timeoutMs);
+      if (isFileInput) {
+        const locator = targetLocator(tab, target);
+        await requireUnchanged(files);
+        await actOnTab(tab, () =>
+          locator.setInputFiles(
+            files.map((file) => file.sentPath),
+            { timeout: timeoutMs },
+          ),
+        ).catch((err: unknown) => explainUploadRefusal(ctx, err));
+      } else {
+        await answerFileChooser(ctx, tab, target, files, timeoutMs).catch((err: unknown) =>
+          explainUploadRefusal(ctx, err),
+        );
+      }
+      const [firstLine = "", ...otherLines] = files.map(
+        (file) => `uploaded ${file.name} (${file.bytes} bytes) to ${describeTarget(target)}`,
+      );
+      const described = await describeTab(tab, firstLine);
+      return {
+        lines: [firstLine, ...otherLines, ...described.lines.slice(1)],
+        fields: {
+          ...described.fields,
+          files: files.map((file) => ({
+            path: file.path,
+            bytes: file.bytes,
+            isOutsideWorkingDir: outside.includes(file),
+          })),
+        },
+        replay: refReplay(tab, target),
+      };
+    }
+    case "download": {
+      const deadlineAtMs = Date.now() + timeoutMs;
+      const tab = ctx.registry.currentTab(session);
+      const target = parseElementTarget(args, "download");
+      const download = await clickForDownload(ctx, tab, target, { timeoutMs, deadlineAtMs });
+      const path =
+        optionalString(args, "out") === undefined
+          ? await freeFilePath(await sessionFolder(ctx, session), safeFileName(download.suggestedFilename()))
+          : await outputPath(ctx, session, args, "download", "");
+      await saveDownload(download, path, { timeoutMs, remainingMs: Math.max(deadlineAtMs - Date.now(), 1) });
+      const { size: bytes } = await stat(path);
+      const source = shownSourceUrl(download.url());
+      return {
+        lines: [`saved: ${path}`, `bytes: ${bytes}`, `source: ${source}`],
+        fields: { path, bytes, source },
+        replay: refReplay(tab, target),
       };
     }
     case "type": {
@@ -449,10 +570,13 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
         fields: { tab: tab.id, state: report.state, widgets: report.widgets },
       };
     }
+    case "handoff":
+      return handOff(ctx, call);
     case "press": {
       const tab = ctx.registry.currentTab(session);
-      await actOnTab(tab, () => tab.page.keyboard.press(requiredString(args, "key")));
-      return describeTab(tab, `pressed ${args.key}`);
+      const key = requiredString(args, "key");
+      await actOnTab(tab, () => tab.page.keyboard.press(key));
+      return describeTab(tab, `pressed ${key}`);
     }
     case "dialog": {
       const tab = ctx.registry.currentTabEvenWithDialog(session);
@@ -502,7 +626,26 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "text": {
       const tab = ctx.registry.currentTab(session);
-      const locator = optionalElement(tab, args) ?? tab.page.locator("body");
+      const ranges = parsePageRanges(args.pages);
+      const element = optionalElement(tab, args);
+      if (ranges !== undefined && element !== undefined)
+        throw new CommandError("bad_args", "text takes --pages or one element, not both");
+      if (await guardTab(tab, () => showsPdf(tab.page))) {
+        if (element !== undefined)
+          throw new CommandError(
+            "bad_args",
+            `${tab.id} shows a PDF, which has no elements to read`,
+            "leave the element out, and pick pages with --pages",
+          );
+        return pdfText(ctx, call, tab, ranges);
+      }
+      if (ranges !== undefined)
+        throw new CommandError(
+          "bad_args",
+          `--pages works on a PDF, and ${tab.id} shows a web page`,
+          "leave --pages out, or open the PDF in the tab first",
+        );
+      const locator = element ?? tab.page.locator("body");
       const text = await guardTab(tab, () => locator.innerText({ timeout: timeoutMs }));
       return {
         ...(await deliver(ctx, session, args, {
@@ -1185,6 +1328,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     case "session": {
       const tabs = ctx.registry.tabsOf(session);
       const label = ctx.registry.labelOf(session);
+      const handoff = ctx.handoffs.describe(session);
       await ctx.regroupTabs(session);
       const openPages = ctx.registry.openTabsOf(session).map((tab) => tab.page);
       const tabGroups =
@@ -1195,10 +1339,15 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
         lines: [
           `session: ${session}`,
           ...(label === undefined ? [] : [`label: ${label}`]),
+          ...(handoff === undefined
+            ? []
+            : [
+                `handoff: ${handoff.tabId} ${handoff.isAnswered ? "answered" : "waits for a person"}: ${handoff.reason}`,
+              ]),
           ...tabGroups.map((group) => `tab group: ${group.title} (${group.color}, ${group.tabCount} tabs)`),
           ...tabs.map((tab) => `${tab.isCurrent ? "*" : " "} ${tab.id} ${tab.url}`),
         ],
-        fields: { session, label, tabGroups, tabs },
+        fields: { session, label, handoff, tabGroups, tabs },
       };
     }
     case "sessions": {
@@ -1550,6 +1699,154 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
   }
 }
 
+// The page-level snapshot descends into iframes, cross-site ones included, and prefixes their refs.
+async function snapshotPage(tab: Tab, timeoutMs: number): Promise<string> {
+  const snapshot = await guardTab(tab, () => tab.page.ariaSnapshot({ mode: "ai", timeout: timeoutMs }));
+  tab.generations.recordSnapshot(snapshot);
+  return snapshot;
+}
+
+// Playwright answers a ref from the frame's last snapshot alone, so an element snapshot by itself would end every
+// ref outside the element. A page snapshot after it keeps those, and an element keeps its ref between the two.
+async function snapshotElement(tab: Tab, target: ElementTarget, timeoutMs: number): Promise<string> {
+  const locator = targetLocator(tab, target);
+  const takeElement = () =>
+    guardTab(tab, () =>
+      locator
+        .ariaSnapshot({ mode: "ai", timeout: timeoutMs })
+        .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+    );
+  const isOutsidePage = target.kind === "ref" && !refsIn(tab.generations.latestSnapshot).has(parseRef(target.ref));
+  // A snapshot does not wait for its element by itself, as a click does.
+  await guardTab(tab, () =>
+    locator
+      .waitFor({ state: "attached", timeout: timeoutMs })
+      .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+  );
+  const element = await takeElement();
+  if (isOutsidePage) {
+    tab.generations.recordSnapshot(tab.generations.latestSnapshot, refsIn(element));
+    return element;
+  }
+  const page = await snapshotPage(tab, timeoutMs);
+  const pageRefs = refsIn(page);
+  // A closed shadow root is out of the page snapshot's sight, and a locator reaches into it. Taken last, the
+  // element's own refs are the ones that work.
+  if (target.kind === "ref" || [...refsIn(element)].every((ref) => pageRefs.has(ref))) return element;
+  const again = await takeElement();
+  tab.generations.recordSnapshot(page, refsIn(again));
+  return again;
+}
+
+async function pdfText(
+  ctx: CommandContext,
+  { session, args, timeoutMs }: CommandCall,
+  tab: Tab,
+  ranges: PageRange[] | undefined,
+): Promise<CommandData> {
+  const deadlineAtMs = Date.now() + timeoutMs;
+  const bytes = await guardTab(tab, () => pdfBytesOf(tab.page, () => ctx.engine.openCdpSession(tab.page), timeoutMs));
+  const { pageCount, pages } = await readPdfText(bytes, ranges, Math.max(deadlineAtMs - Date.now(), 1));
+  const text = pages.map((read) => `--- page ${read.page} ---\n${read.text}`).join("\n\n");
+  const printed = pages.map((read) => read.page);
+  const blank = pages.filter((read) => read.text === "").map((read) => read.page);
+  const written = await deliver(ctx, session, args, {
+    field: "text",
+    value: text,
+    content: text,
+    prefix: `text-${tab.id}`,
+    extension: "txt",
+  });
+  return {
+    lines: [
+      `pdf: ${pageCount} page${pageCount === 1 ? "" : "s"}, printed ${describePages(printed)}`,
+      ...(blank.length === 0
+        ? []
+        : [
+            `note: no text on page ${describePages(blank)}, which may be a scan: scroll to it and read a \`patchrome screenshot\``,
+          ]),
+      ...written.lines,
+    ],
+    fields: { ...written.fields, pdf: { pageCount, pages: printed, pagesWithoutText: blank } },
+  };
+}
+
+function siteOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).host : "";
+}
+
+// Hands the tab to a person and waits for their answer. The wait holds no place in the session's queue, so
+// `session` and `tabs` still answer, and it stays when this call ends or times out: the next one joins it.
+async function handOff(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
+  const { session, timeoutMs } = call;
+  const reason = handoffReason(call.args);
+  if (!ctx.handoffs.has(session)) {
+    await ctx.inSessionQueue(call, async () => {
+      // A second call may have waited in the queue behind the one that opened the window.
+      if (ctx.handoffs.has(session)) return;
+      const tab = ctx.registry.currentTabEvenWithDialog(session);
+      await ctx.handoffs.start(tab, reason, () => {
+        const window = ctx.engine.askForHandoff(tab.page, { session, reason, site: siteOf(tab.page.url()) });
+        void raiseRequestWindow(detectHostPlatform());
+        return window;
+      });
+    });
+  }
+  const outcome = await ctx.handoffs.outcomeFor(session, { timeoutMs, callerGone: call.disconnected });
+  return reportHandoff(ctx, call, outcome);
+}
+
+async function reportHandoff(ctx: CommandContext, call: CommandCall, outcome: HandoffOutcome): Promise<CommandData> {
+  switch (outcome.kind) {
+    case "answered": {
+      if (outcome.answer === "declined")
+        throw new CommandError(
+          "handoff_declined",
+          "the person did not do what the handoff asked for: they clicked Can't do this or closed its window",
+          "tell the user what the page needs, and do not ask again before they say so",
+        );
+      const { value, reopenedNote } = await ctx.inSessionQueue(call, async () => {
+        const tab = ctx.registry.ownedTab(call.session, outcome.tabId);
+        return describeTab(tab, `handoff: done after ${Math.round(outcome.waitedMs / 1000)} s`);
+      });
+      return {
+        lines: reopenedNote === undefined ? value.lines : [reopenedNote, ...value.lines],
+        fields: { ...value.fields, waitedMs: outcome.waitedMs },
+      };
+    }
+    case "tab_closed":
+      throw closedDuringHandoff(outcome.tabId);
+    case "expired":
+      throw new CommandError(
+        "timeout",
+        `the person has not answered within ${call.timeoutMs} ms`,
+        "the window stays open: run `patchrome handoff` with the same reason again to keep waiting",
+      );
+    case "failed": {
+      const error = translateError(outcome.error, "bad_args");
+      throw error.code === "tab_gone" ? closedDuringHandoff(outcome.tabId) : error;
+    }
+    case "caller_gone":
+      throw new CommandError("timeout", "the caller ended before the person answered");
+  }
+}
+
+function closedDuringHandoff(tabId: string): CommandError {
+  return new CommandError("tab_gone", `${tabId} closed while it waited for the person`, "run `patchrome open <url>`");
+}
+
+function handoffReason(args: CommandArgs): string {
+  const reason = requiredString(args, "reason").replace(/\s+/g, " ").trim();
+  if (reason === "") throw new CommandError("bad_args", "handoff needs a reason the person can act on");
+  if (reason.length > longestHandoffReason)
+    throw new CommandError(
+      "bad_args",
+      `the handoff reason has ${reason.length} characters, at most ${longestHandoffReason} fit`,
+      "say in a line or two what the person should do in the tab",
+    );
+  return reason;
+}
+
 function rulesVia(rules: ProxyRule[], via: string): ProxyRule[] {
   return rulesInMatchOrder(rules).filter((rule) => rule.via === via);
 }
@@ -1622,6 +1919,7 @@ async function closeSession(ctx: CommandContext, session: string): Promise<numbe
   await Promise.all(tabs.map((tab) => ctx.engine.closePage(tab.page).catch(() => {})));
   if (browserContextId !== undefined) await ctx.engine.disposeIsolatedContext(browserContextId).catch(() => {});
   ctx.registry.forget(session);
+  ctx.handoffs.forget(session);
   ctx.network.forget(session);
   ctx.diagnostics.forget(session);
   await ctx.routes.forget(session);
@@ -1737,6 +2035,13 @@ function requireAvailableInMode(ctx: CommandContext, command: CommandName, args:
           "unsupported_in_personal",
           `${command.replace("-", " ")} is not available in personal profile ${ctx.profile}: it would read or change your own Chrome's logins or network settings`,
           "run it with --profile stealth",
+        );
+      }
+      if (command === "download") {
+        throw new CommandError(
+          "unsupported_in_personal",
+          `download is not available in personal profile ${ctx.profile}: the extension cannot tell your Chrome where to save a file`,
+          "`patchrome click` lets Chrome save it to the user's own Downloads folder, or run download with --profile stealth",
         );
       }
       if (command === "open" && args.isolated === true) {
@@ -2032,12 +2337,13 @@ function parseScrollDistancePx(raw: CommandArgs[string]): number {
 
 // Draws the pointer for the person watching. It must never hold a command up, so it gets a short time and a
 // tab it cannot draw on is left for the next command to try.
-async function startPointerMark(ctx: CommandContext, tab: Tab): Promise<void> {
+async function startPointerMark(ctx: CommandContext, tab: Tab, args: CommandArgs = {}): Promise<void> {
   await showPointer(
     tab.page,
     { look: ctx.pointerLook, report: (message) => ctx.log(`${tab.session} ${tab.id} ${message}`) },
     () => ctx.engine.openCdpSession(tab.page),
   );
+  showPointerNote(tab.page, parsePointerNote(args.note));
 }
 
 // Where the pointer goes for a target. Pointer events reach only what the viewport shows, so a point or an
@@ -2102,6 +2408,197 @@ async function aimAt(
   };
 }
 
+async function clickElement(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { button, heldKeys, clickCount }: Parameters<typeof clickPoint>[2],
+  timeoutMs: number,
+): Promise<void> {
+  const locator = targetLocator(tab, target);
+  // A pointer that jumps onto an element and presses at once is what a script does. The pointer
+  // travels there first; Patchright then checks the element takes the click and presses where it stopped.
+  const approach = travelsBeforeClick(ctx.mode)
+    ? await aimAt(tab, target, timeoutMs, { scrollsIntoView: true })
+    : undefined;
+  await actOnTab(tab, async () => {
+    if (approach !== undefined) await hoverPoint(tab.page, approach.point, approach.widthPx);
+    await locator
+      .click({
+        timeout: timeoutMs,
+        button,
+        clickCount,
+        modifiers: heldKeys.map(keyName),
+        delay: pressHoldMs(),
+        ...(approach?.offsetInPaddingBox === undefined ? {} : { position: approach.offsetInPaddingBox }),
+      })
+      .catch((err: unknown) => explainActionTimeout(err, locator, target));
+    await notePointerAfterClick(tab, locator, approach);
+    showClick(tab.page, button, clickCount);
+  });
+}
+
+const plainClick: Parameters<typeof clickPoint>[2] = { button: "left", heldKeys: [], clickCount: 1 };
+
+async function readUploadTarget(tab: Tab, target: ElementTarget, timeoutMs: number) {
+  const locator = targetLocator(tab, target);
+  return guardTab(tab, () =>
+    locator
+      .evaluate(readUploadTargetInPage, undefined, { timeout: timeoutMs }, true)
+      .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+  );
+}
+
+// Asks for every file from outside the working folder in one prompt. The page can move on while the person
+// thinks, and an answer about one site must not send the file to another, so the element is read again after it.
+async function approveUpload(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { files, destination }: { files: UploadFile[]; destination: string },
+  timeoutMs: number,
+): Promise<void> {
+  const askedAtMs = Date.now();
+  await ctx.copyGuard.requireApproval({
+    kind: "upload",
+    session: tab.session,
+    files: files.map(({ realPath, bytes }) => ({ path: realPath, bytes })),
+    destination,
+  });
+  if (Date.now() - askedAtMs > uploadApprovalLimitMs)
+    throw new CommandError("timeout", "the approval came too late, nothing was uploaded", "run the upload again");
+  const { origin } = await readUploadTarget(tab, target, timeoutMs);
+  if (origin !== destination)
+    throw new CommandError(
+      "bad_args",
+      `the page moved from ${destination} to ${origin} during the approval, nothing was uploaded`,
+      "run `patchrome snapshot`, then upload again",
+    );
+}
+
+// Chrome opens no window for a chooser while something listens for it. The listener goes with the command, so a
+// person who clicks the same button later gets the window.
+async function answerFileChooser(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  files: UploadFile[],
+  timeoutMs: number,
+): Promise<void> {
+  let noteChooser: (chooser: FileChooser) => void = () => {};
+  const opened = new Promise<FileChooser>((resolve) => {
+    noteChooser = resolve;
+  });
+  tab.page.on("filechooser", noteChooser);
+  try {
+    await clickElement(ctx, tab, target, plainClick, timeoutMs);
+    const chooser = await guardTab(tab, () =>
+      settleWithin(
+        opened,
+        timeoutMs,
+        () =>
+          new CommandError(
+            "timeout",
+            `clicked ${describeTarget(target)}, but it opened no file chooser within ${timeoutMs} ms`,
+            "upload to the page's file input instead, also when it is hidden: `patchrome upload --selector 'input[type=file]' <file>`",
+          ),
+      ),
+    );
+    if (!chooser.isMultiple()) requireOneFile(files, target);
+    await requireUnchanged(files);
+    await actOnTab(tab, () => chooser.setFiles(files.map((file) => file.sentPath)));
+  } finally {
+    tab.page.off("filechooser", noteChooser);
+  }
+}
+
+// Chrome reports a download on the tab that asked for it, or on the new tab a link opened to fetch it.
+async function clickForDownload(
+  ctx: CommandContext,
+  tab: Tab,
+  target: ElementTarget,
+  { timeoutMs, deadlineAtMs }: { timeoutMs: number; deadlineAtMs: number },
+): Promise<Download> {
+  const tabIdsBefore = new Set(ctx.registry.openTabsOf(tab.session).map(({ id }) => id));
+  let noteDownload: (download: Download) => void = () => {};
+  const started = new Promise<Download>((resolve) => {
+    noteDownload = resolve;
+  });
+  const followPopup = (popup: Page) => popup.on("download", noteDownload);
+  tab.page.on("download", noteDownload);
+  tab.page.on("popup", followPopup);
+  try {
+    await clickElement(ctx, tab, target, plainClick, timeoutMs);
+    return await guardTab(tab, () =>
+      settleWithin(started, Math.max(deadlineAtMs - Date.now(), 1), () => {
+        const opened = ctx.registry.openTabsOf(tab.session).find(({ id }) => !tabIdsBefore.has(id));
+        return new CommandError(
+          "timeout",
+          `clicked ${describeTarget(target)}, but no download started within ${timeoutMs} ms`,
+          opened === undefined
+            ? "run `patchrome snapshot` to see what the click did"
+            : `the click opened a new tab: ${opened.id} ${opened.page.url()}; run \`patchrome switch ${opened.id}\` to see it`,
+        );
+      }),
+    );
+  } finally {
+    tab.page.off("download", noteDownload);
+    tab.page.off("popup", followPopup);
+  }
+}
+
+async function saveDownload(
+  download: Download,
+  path: string,
+  { timeoutMs, remainingMs }: { timeoutMs: number; remainingMs: number },
+): Promise<void> {
+  const name = safeFileName(download.suggestedFilename());
+  try {
+    await settleWithin(
+      download.saveAs(path),
+      remainingMs,
+      () =>
+        new CommandError(
+          "timeout",
+          `the download of ${name} started but did not finish within ${timeoutMs} ms, so it was cancelled`,
+          "raise --timeout-ms for a big file",
+        ),
+    );
+  } catch (err) {
+    if (err instanceof CommandError) {
+      await download.cancel().catch(() => {});
+      throw err;
+    }
+    const failure = await download.failure().catch(() => null);
+    if (failure !== null)
+      throw new CommandError(
+        "navigation_failed",
+        `the download of ${name} stopped before it finished: ${failure}`,
+        "the connection broke or Chrome cancelled it; run the command once more",
+      );
+    throw new CommandError("bad_args", `cannot save to ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    // The saved copy is the one to keep. A long-lived daemon would otherwise hold every download twice.
+    await download.delete().catch(() => {});
+  }
+}
+
+function requireOneFile(files: UploadFile[], target: ElementTarget): void {
+  if (files.length === 1) return;
+  throw new CommandError("bad_args", `${describeTarget(target)} takes one file, got ${files.length}`);
+}
+
+// Chrome lets an extension name files on disk only once the person allows it file access.
+function explainUploadRefusal(ctx: CommandContext, err: unknown): never {
+  if (ctx.mode === "personal" && err instanceof Error && err.message.includes("Not allowed"))
+    throw new CommandError(
+      "unsupported_in_personal",
+      "Chrome did not let the patchrome extension read files on this machine",
+      "the user can turn on Allow access to file URLs on the patchrome card in chrome://extensions, or run it with --profile stealth",
+    );
+  throw err;
+}
+
 // Patchright scrolls and measures for itself before it presses, so its press can land a little off the
 // approach point. The pointer's next path starts from where the press really was.
 async function notePointerAfterClick(tab: Tab, locator: Locator, approach: PointerAim | undefined): Promise<void> {
@@ -2145,8 +2642,17 @@ function travelsBeforeClick(mode: ProfileMode): boolean {
   }
 }
 
+// For commands that act on an element and have no use for a bare point.
+type ElementTarget = Exclude<Target, { kind: "point" }>;
+
+function parseElementTarget(args: CommandArgs, command: string): ElementTarget {
+  const target = parseTarget(args, { allowsPoint: false });
+  if (target.kind === "point") throw new CommandError("bad_args", `${command} needs a ref or a locator`);
+  return target;
+}
+
 // A ref, or a locator from --role, --text, --label or --selector, for commands that act on one element.
-function targetLocator(tab: Tab, target: Exclude<Target, { kind: "point" }>): Locator {
+function targetLocator(tab: Tab, target: ElementTarget): Locator {
   return target.kind === "ref" ? refLocator(tab, target.ref) : elementLocator(tab.page, target);
 }
 
@@ -2404,14 +2910,19 @@ async function outputPath(
   return out;
 }
 
+async function sessionFolder(ctx: CommandContext, session: string): Promise<string> {
+  const dir = join(ctx.sessionsDir, sessionFolderName(session));
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
 async function sessionFilePath(
   ctx: CommandContext,
   session: string,
   prefix: string,
   extension: string,
 ): Promise<string> {
-  const dir = join(ctx.sessionsDir, sessionFolderName(session));
-  await mkdir(dir, { recursive: true });
+  const dir = await sessionFolder(ctx, session);
   const highest = Math.max(
     0,
     ...(await readdir(dir)).map((name) => Number(name.match(new RegExp(`^${prefix}-(\\d+)\\.`))?.[1] ?? 0)),
@@ -2423,6 +2934,12 @@ function requiredString(args: CommandArgs, name: string): string {
   const value = args[name];
   if (typeof value !== "string" || value === "") throw new CommandError("bad_args", `missing ${name}`);
   return value;
+}
+
+function requiredList(args: CommandArgs, name: string): string[] {
+  const listed = args[name];
+  if (!Array.isArray(listed) || listed.length === 0) throw new CommandError("bad_args", `missing ${name}`);
+  return listed;
 }
 
 function optionalString(args: CommandArgs, name: string): string | undefined {

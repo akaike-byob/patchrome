@@ -18,11 +18,18 @@
 ## Global flags and output
 
 Global flags go before the command: `--json` (one object, `{ok, data}` or `{ok: false, error}`),
-`--timeout-ms <n>` (default 30000; `login`, `watch`, `challenge --handoff` and `console --follow`
+`--timeout-ms <n>` (default 30000; `login`, `watch`, `handoff`, `challenge --handoff` and `console --follow`
 default to 10 min), `--session <name>`, `--profile <name>` (default `stealth`).
 
 Plain output is a few lines. A value over 2 KB goes to a file in the session folder and stdout carries
 the path. `--inline` always prints the value; `--out <file>` always writes that file.
+
+When a page opened a tab since your last reply, stderr carries `opened: t4 <url>` and the hint
+`patchrome switch t4`, so stdout holds the value alone; `--json` adds `opened: [{id, url}]` instead. Your current tab stays the same. A tab that opens
+late appears in the next reply. Errors do not list tabs; the next reply that succeeds does.
+
+A `timeout` that says a command `did not finish` means the call hung: do not repeat it unchanged. The first call on
+a new release replaces the older daemon, and every session's tabs reopen on its next command.
 
 ## Elements: refs and locators
 
@@ -51,12 +58,25 @@ first, `--frame <iframe-css>` looks inside that iframe.
 
 | Command | Does |
 |---|---|
-| `snapshot [--inline \| --out <file>]` | accessibility tree with refs, iframes included; `--inline` only for small pages |
+| `snapshot [--inline \| --out <file>]` | accessibility tree of the whole page with refs, iframes included; `--inline` only for small pages |
+| `snapshot --viewport` | only what the viewport shows now; the last line says how much of the page lies above and below |
+| `snapshot --ref <ref> \| <element>` | one element and everything in it |
 | `text [<element>] [--inline \| --out <file>]` | visible text of the page or one element |
+| `text [--pages 3 \| 3-4 \| 1,5-6]` | in a tab that shows a PDF: the text of its pages, all of them without `--pages` |
 | `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file; without `--full` or an element, one image pixel is one `--at` pixel |
 | `eval <js> [--main-world] [--inline \| --out <file>]` | JS expression, prints JSON; `--json` puts it under `value` |
 | `eval --file <script.js>`, `eval -` | the script from a file or stdin, so shell quoting cannot break it |
 | `extract <schema> [<element>] [--inline \| --out <file>]` | CSS selectors to JSON rows: `{"rows": "li.item", "fields": {"name": "h2", "url": {"selector": "a", "attr": "href"}}}` |
+
+On a big page, `--viewport` or one element costs a fraction of the whole tree: 2 KB instead of 259 KB on a list of
+1,000 products. Refs from any form work in every command, and refs of an earlier snapshot keep working while the page
+has not navigated. `[more below]`, `[more above]`, `[more left]` and `[more right]` on a line mark a container that
+scrolls and hides content there: `scroll down --ref <its ref>`, then snapshot again. A long list may load the hidden
+part only then.
+
+A PDF's text starts with `pdf: 12 pages, printed 3-4`, and `--- page 3 ---` comes before each page. A `note:` names
+pages without text, which are usually scans: scroll to one and read a `screenshot`. Two columns that the file draws
+row by row read across. A PDF over 50 MB or locked with a password is `bad_args`.
 
 `eval` runs in an isolated world: the DOM works, page globals (`window.myApp`) read as undefined.
 `--main-world` sees them but runs inside the page's own realm, which a protected site can notice.
@@ -71,17 +91,34 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `hover <ref> \| <element> \| --at <x>,<y>` | move the tab's pointer there and leave it: opens hover menus and tooltips |
 | `drag <ref> \| <element> \| --at <x>,<y> --to <x>,<y> \| <ref>` | press, travel, release; both ends must show at once; `--hold` and `--button` as on click |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref> \| <element> \| --at <x>,<y>] [--hold <keys>]` | wheel over the target, or where the pointer rests; 400 px unless given; off a Mac it rounds to 100 px notches, and the reply states the distance turned; `--hold control` zooms a canvas |
+| `--note <text>` on `click`, `hover`, `drag`, `scroll` | a label beside the pointer, 60 characters at most, that tells the user what you are about to do: `click @e6 --note "open refund form"` |
 | `fill <ref> \| <element> <text>` | replace a field's value |
+| `select <ref> \| <element> <option>...` | pick options of a `<select>` by label or value, several for a multiple one; an unknown option fails at once and lists up to 20 valid ones. Any other kind of dropdown takes `click` |
+| `upload <ref> \| <element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens. A file outside your working folder waits up to a minute for the user to approve it, so tell them first; `upload_denied` means they refused, or the file changed after the check |
+| `download <ref> \| <element> [--out <file>]` | click, wait for the file and save it; prints `saved: <path>`, its size and source URL. Without `--out` it goes to the session folder. Raise `--timeout-ms` for a big file. `timeout` with a new tab in the hint means the click opened a page instead |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
 | `challenge [--handoff]` | CAPTCHA state (`none`, `pending`, `solved`); `--handoff` raises the tab for the user |
+| `handoff <reason>` | raise the tab and ask the user, in a small window apart from the page, to do one step in it: `handoff "Type the 2FA code from your phone"`. Prints `handoff: done after 48 s` |
+
+`handoff` waits up to 10 minutes. Its window stays open when the command times out or your shell ends it: run it
+again with the same reason to keep waiting, or to read an answer the user gave meanwhile. Until the answer is
+read, every command that touches a tab of your session fails with `handoff_pending`; `session`, `sessions`,
+`tabs`, `network list`, `daemon status` and `session close` work, and so do other sessions. `handoff_declined`
+means the user clicked Can't do this or closed the window: tell them what the page needs. From the start of the wait
+to the user's answer, your network log, a running HAR and `watch` hold no request and no navigation of your
+tabs, because one can carry the code. In a debug profile the console, `errors` and a running trace still record.
 
 The pointer belongs to the tab: it never moves the user's cursor and works in a background tab. The user
 sees it as a small glowing dart with a ring on each press; `screenshot` leaves it out. It travels
 a curved path at a hand's pace, so a pointer command takes 0.5 to 2 s and a drag up to 3 s. In a stealth
 or personal profile a ref or locator `click` moves the pointer onto the element the same way first. A
 `press` takes 0.1 s, so use a ref, a locator or a key where one does the job.
+
+A note adds no wait, fades after the action, and stays out of `screenshot`, `snapshot` and `text`. A page that
+inspects its root's styles could read it, so put nothing secret in it. With `PATCHROME_POINTER=plain` or `hidden`,
+and on a page that styles its root's `::before` or `::after`, no note shows.
 
 ## Waiting and watching
 
@@ -111,7 +148,7 @@ or personal profile a ref or locator `click` moves the pointer onto the element 
 | `state save <file>`, `state load <file>` | cookies and localStorage, Playwright storageState format |
 | `state import <site> [--from <chrome-profile>]` | one site's login from the user's everyday Chrome |
 | `state export <site> <file>` | one site's login to a file the user carries to another machine |
-| `audit [--count <n>]` | recent login copies with who approved them, and proxy changes |
+| `audit [--count <n>]` | recent login copies and uploads from outside the working folder, with who approved them, and proxy changes |
 
 ## Proxies
 
@@ -132,6 +169,7 @@ Rules apply to every session in the profile; change them only when the user asks
 |---|---|
 | `session history [--format sh\|jsonl] [--out <file>]` | your session's working commands, refs rewritten as locators |
 | `session history clear` | empty the recording |
+| `run <file.ts\|file.js>`, `run -` | run a script, or one from stdin, with `browser` connected; its arguments follow `--` |
 | `pipe [--bail]` | JSON requests on stdin, one JSON response per line |
 
 ## Debug profile
@@ -162,9 +200,10 @@ run `patchrome extension install`.
 | `extension install`, `extension status` | set up and check the extension; the user loads `~/.patchrome/extension` in `chrome://extensions` |
 | `extension update` | after a patchrome upgrade: copies the new extension and reloads it, which ends every session's tabs in the profile; run it only when the user asks |
 
-Refused with `unsupported_in_personal`: `login`, `state save|load|export|import`, `open --isolated`, proxy
+Refused with `unsupported_in_personal`: `download`, `login`, `state save|load|export|import`, `open --isolated`, proxy
 changes. Debug commands are refused too. A site on the user's blocked list fails `adopt` with `adopt_denied`,
-and a tab that navigates to one is gone on the next command.
+and a tab that navigates to one is gone on the next command. `upload` needs Allow access to file URLs, which the
+user turns on for the patchrome extension in `chrome://extensions`.
 
 An adopted tab may hold unsaved work: do not reload it, navigate it or close its dialogs unless the user asked.
 

@@ -7,7 +7,7 @@ const reconnectMs = 1000;
 // Long enough for the answer to reach the CLI before the reload closes the bridge.
 const reloadDelayMs = 200;
 const workerStartedAtMs = Date.now();
-const approvalWindow = { width: 440, height: 300 };
+const questionWindow = { width: 440, height: 300 };
 const alarmPeriodMinutes = 0.5;
 const maxRememberedGroups = 500;
 
@@ -20,10 +20,11 @@ const adoptedTabIds = new Set();
 // Which session drives each adopted tab, for the popup.
 const sessionByAdoptedTab = new Map();
 const piecesBySplitId = new Map();
-const pendingApprovals = new Map();
+// Windows open now that wait for the person's click, by question id.
+const openQuestions = new Map();
 // One write at a time, so two sessions grouping together both get remembered.
 let groupMemoryWrites = Promise.resolve();
-let nextApprovalId = 1;
+let nextQuestionId = 1;
 
 class Refusal extends Error {
   constructor(code, message) {
@@ -113,6 +114,8 @@ async function valueFor({
   color,
   scope,
   session,
+  reason,
+  site,
   approvalWaitMs,
 }) {
   if (kind === "hello")
@@ -148,6 +151,15 @@ async function valueFor({
       return listTabs(scope);
     case "adoptTab":
       return adoptTab(tabId, session, approvalWaitMs);
+    // Answers when the person clicks, and refuses with tab_gone when the tab closes or is handed back first.
+    case "askForHandoff":
+      requireAttached(tabId);
+      return askPerson({
+        page: "handoff.html",
+        details: { reason, session, site, tabId },
+        tabId,
+        answerWhenClosed: "declined",
+      });
     case "releaseTab":
       if (!adoptedTabIds.has(tabId)) throw new Refusal("bad_args", `tab ${tabId} is not one of your own tabs`);
       await letGoOfAdopted(tabId, "released");
@@ -232,7 +244,13 @@ async function adoptTab(tabId, session, approvalWaitMs) {
   if (isListed(blockedHosts, host))
     throw new Refusal("adopt_denied", `${host} is on the blocked sites list in the patchrome extension's options`);
   if (!(await sharedTabIds()).has(tabId) && !isListed(allowedHosts, host)) {
-    const decision = await askPerson({ tabId, title: tab.title ?? "", host, session, approvalWaitMs });
+    const decision = await askPerson({
+      page: "approval.html",
+      details: { title: tab.title ?? "", host, session },
+      tabId,
+      answerWhenClosed: "deny",
+      waitMs: approvalWaitMs,
+    });
     if (decision === "deny") throw new Refusal("adopt_denied", `you denied session ${session} the tab on ${host}`);
     if (decision === "always") await chrome.storage.local.set({ allowedHosts: [...new Set([...allowedHosts, host])] });
   }
@@ -246,33 +264,45 @@ async function adoptTab(tabId, session, approvalWaitMs) {
   }
 }
 
-// Opens a small window that names the tab and the session, and waits for the person's click.
-function askPerson({ tabId, title, host, session, approvalWaitMs }) {
-  const approvalId = String(nextApprovalId++);
-  return new Promise((decide) => {
-    const query = new URLSearchParams({ approvalId, title, host, session });
+// Opens a small window that shows the details and waits for the person's click. Closing it is an answer too, and
+// so is the end of the wait when it has one.
+function askPerson({ page, details, tabId, answerWhenClosed, waitMs }) {
+  const questionId = String(nextQuestionId++);
+  return new Promise((answer) => {
+    const query = new URLSearchParams({ ...details, questionId });
     let windowId;
-    const settle = (decision) => {
-      if (!pendingApprovals.delete(approvalId)) return;
+    const settle = (given) => {
+      if (!openQuestions.delete(questionId)) return;
       clearTimeout(expiry);
       if (windowId !== undefined) chrome.windows.remove(windowId).catch(() => {});
-      decide(decision);
+      answer(given);
     };
-    const expiry = setTimeout(() => settle("deny"), approvalWaitMs);
-    pendingApprovals.set(approvalId, { settle, tabId, windowIdIs: (id) => id === windowId });
-    chrome.windows.create({ url: `approval.html?${query}`, type: "popup", focused: true, ...approvalWindow }).then(
-      (created) => (windowId = created.id),
-      () => settle("deny"),
-    );
+    const giveUp = () => settle(answerWhenClosed);
+    const expiry = waitMs === undefined ? undefined : setTimeout(giveUp, waitMs);
+    openQuestions.set(questionId, { settle, giveUp, tabId, windowIdIs: (id) => id === windowId });
+    chrome.windows
+      .create({ url: `${page}?${query}`, type: "popup", focused: true, ...questionWindow })
+      .then((created) => {
+        windowId = created.id;
+        if (!openQuestions.has(questionId)) chrome.windows.remove(windowId).catch(() => {});
+      }, giveUp);
   });
 }
 
 chrome.windows.onRemoved.addListener((windowId) => {
-  for (const { settle, windowIdIs } of pendingApprovals.values()) if (windowIdIs(windowId)) settle("deny");
+  for (const { giveUp, windowIdIs } of openQuestions.values()) if (windowIdIs(windowId)) giveUp();
 });
+
+// A question about a tab that is gone, or no longer patchrome's, has nothing left to ask.
+function dropQuestionsAbout(tabId) {
+  for (const question of openQuestions.values())
+    if (question.tabId === tabId)
+      question.settle(Promise.reject(new Refusal("tab_gone", "the tab closed while it waited for the person")));
+}
 
 async function letGoOfAdopted(tabId, reason) {
   if (!adoptedTabIds.delete(tabId)) return;
+  dropQuestionsAbout(tabId);
   await chrome.debugger.detach({ tabId }).catch(() => {});
   // Chrome reports no detach event for a detach the extension asked for.
   sendToBridge({ kind: "detached", tabId, reason });
@@ -374,6 +404,7 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   const wasAttached = agentTabIds.delete(tabId);
   if (!adoptedTabIds.delete(tabId) && !wasAttached) return;
+  dropQuestionsAbout(tabId);
   sendToBridge({ kind: "detached", tabId, reason });
   void markTab(tabId);
 });
@@ -453,7 +484,10 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
         if (message.isPaused) await letGoOfEveryTab();
         return popupState();
       case "adoptDecision":
-        pendingApprovals.get(message.approvalId)?.settle(message.decision);
+        openQuestions.get(message.questionId)?.settle(message.decision);
+        return {};
+      case "handoffAnswer":
+        openQuestions.get(message.questionId)?.settle(message.answer);
         return {};
     }
     return {};

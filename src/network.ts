@@ -74,10 +74,16 @@ export class NetworkLog {
   #responses = new Map<string, Response>();
   #nextId = 1;
   #onSettled: (entry: NetworkEntry) => void;
+  #isPersonActing: (session: string) => boolean;
 
-  // onSettled fires once per request, when it finishes or fails.
-  constructor(onSettled: (entry: NetworkEntry) => void = () => {}) {
+  // onSettled fires once per request, when it finishes or fails. While isPersonActing holds for a session, its
+  // requests are not recorded: one can carry the code the person types.
+  constructor(
+    onSettled: (entry: NetworkEntry) => void = () => {},
+    isPersonActing: (session: string) => boolean = () => false,
+  ) {
     this.#onSettled = onSettled;
+    this.#isPersonActing = isPersonActing;
   }
 
   record(tab: Tab): void {
@@ -85,6 +91,7 @@ export class NetworkLog {
     const page = tab.page;
 
     page.on("request", (request) => {
+      if (this.#isPersonActing(tab.session)) return;
       const postData = request.postData() ?? undefined;
       const entry: NetworkEntry = {
         id: `n${this.#nextId++}`,

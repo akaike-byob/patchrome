@@ -14,7 +14,10 @@ export const errorCodes = [
   "daemon_outdated",
   "bad_args",
   "copy_denied",
+  "upload_denied",
   "adopt_denied",
+  "handoff_pending",
+  "handoff_declined",
   "no_display",
   "setup_required",
   "proxy_auth_failed",
@@ -37,10 +40,14 @@ export const commandNames = [
   "drag",
   "scroll",
   "fill",
+  "select",
+  "upload",
+  "download",
   "press",
   "type",
   "dialog",
   "challenge",
+  "handoff",
   "screenshot",
   "text",
   "eval",
@@ -89,7 +96,15 @@ export function isCommandName(value: string): value is CommandName {
   return (commandNames as readonly string[]).includes(value);
 }
 
-export type CommandArgs = Record<string, string | number | boolean | undefined>;
+export type CommandArgs = Record<string, string | number | boolean | string[] | undefined>;
+
+// Two people's answers in a row fit: the guard shows one prompt at a time, so an upload may wait behind another.
+export const uploadApprovalLimitMs = 120_000;
+
+// Time a command may spend waiting for a person on top of --timeout-ms, which is about the page alone.
+export function approvalAllowanceMs(command: CommandName): number {
+  return command === "upload" ? uploadApprovalLimitMs : 0;
+}
 
 export interface DaemonRequest {
   id: number;
@@ -120,6 +135,8 @@ export interface DaemonStreamLine {
 export interface CommandData {
   lines: string[];
   fields: Record<string, unknown>;
+  // News beside the answer. Plain output sends it to stderr, so a redirected stdout holds the answer alone.
+  notices?: string[];
   // How the command replays from history; the daemon keeps it and never sends it.
   replay?: ReplayHint;
 }
@@ -155,7 +172,10 @@ export function exitCodeFor(code: ErrorCode): number {
     case "daemon_unreachable":
     case "daemon_outdated":
     case "copy_denied":
+    case "upload_denied":
     case "adopt_denied":
+    case "handoff_pending":
+    case "handoff_declined":
     case "no_display":
     case "setup_required":
     case "proxy_auth_failed":

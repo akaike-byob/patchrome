@@ -22,12 +22,12 @@ patchrome text
   patchrome puts a daemon in front of it, and every session owns only the tabs it opened.
 - **Stealth by default.** Real Google Chrome, headed, with Patchright's patches: no `Runtime.enable`,
   no `navigator.webdriver`, no open debugging port.
-- **Small context.** A CLI plus a 5 KB `SKILL.md`, loaded only in sessions that browse, with details
+- **Small context.** A CLI plus a 6 KB `SKILL.md`, loaded only in sessions that browse, with details
   in reference files the agent reads when a task needs them. Snapshots go to files, and stdout carries
   the path.
 - **Scriptable.** Explore a site with an agent, then `session history` exports what worked as a sh
-  script with refs rewritten as role and name locators. `patchrome pipe` runs JSON requests from any
-  language over one connection, and `import { connect } from "patchrome"` does the same in Node.
+  script with refs rewritten as role and name locators. `patchrome run` runs a TypeScript file with a typed
+  `browser` and no install, and `patchrome pipe` takes JSON requests from any language.
 - **Stays out of your way.** Tabs open in the background, and agents work in them while you use your desktop.
   When the daemon first starts Chrome, macOS brings it forward for under a second, and patchrome hands
   focus back to the app you were in. Linux and Windows leave window activation to the desktop.
@@ -122,7 +122,7 @@ npx skills@latest add akaike-byob/patchrome -g         # every project, for your
 npx skills@latest add akaike-byob/patchrome -g -a claude-code -a codex
 ```
 
-[`skills/patchrome/SKILL.md`](skills/patchrome/SKILL.md), 5 KB, teaches the snapshot, ref, act, wait
+[`skills/patchrome/SKILL.md`](skills/patchrome/SKILL.md), 6 KB, teaches the snapshot, ref, act, wait
 loop, locators, the error codes, and the rules: never touch another session's tabs, read big snapshots
 from their files, and hand CAPTCHAs to a person. A table in it sends the agent to one file in
 [`references/`](skills/patchrome/references) per kind of task: the full command list, scraping,
@@ -148,7 +148,7 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   `$CLAUDE_CODE_SESSION_ID`, the terminal's tty, then the first non-shell parent process. Claude Code
   sessions need no setup.
 - **Tab ownership.** Commands from one session run in order. Different sessions run in parallel.
-  Popups join the session whose click opened them. If your current tab closes, the next command fails
+  Popups join the session whose click opened them, and the session's next reply names them. If your current tab closes, the next command fails
   with `tab_gone` instead of acting on someone else's tab.
 - **Shared profile.** Cookies and logins are shared: log in once, and every agent is logged in. A
   session started with `open --isolated` gets its own in-memory cookie jar instead, gone when the
@@ -186,15 +186,17 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   stdin, stdout and stderr to a Windows program, so the CLI starts `node.exe` with a short relay that
   joins the two to the daemon's pipe. No port opens. To start the daemon, the CLI runs the Windows
   patchrome of its own release through `npx`; `PATCHROME_WINDOWS_CLI` names a checkout's
-  `bin\patchrome.js` instead. The daemon's files stay on the Windows disk, under
+  `bin\patchrome.js` instead. `PATCHROME_POINTER`, `PATCHROME_IDLE_MS` and `PATCHROME_SESSION_IDLE_MS`
+  set in WSL go along to a daemon that the CLI starts. The daemon's files stay on the Windows disk, under
   `%USERPROFILE%\.cache\patchrome`, and the CLI reads them through `/mnt/c`. File arguments go to the
-  daemon as Windows paths, and the paths it answers with come back as WSL paths.
+  daemon as Windows paths, and the paths it answers with come back as WSL paths. The files and working
+  folder of an `upload` go as real paths, since Windows may not follow a symlink made in WSL.
 - **WSL with the daemon inside WSL.** `PATCHROME_DAEMON_HOST=wsl` or a `PATCHROME_HOME` selects this.
   The daemon runs in WSL and Chrome runs on Windows, with logins of its own. Playwright talks to
   Chrome over two pipes on fds 3 and 4, which WSL interop does not pass. So Playwright launches a relay,
   which runs Windows PowerShell with fd 3 as stdin and fd 4 as stdout; PowerShell starts `chrome.exe` on anonymous pipes
   (`--remote-debugging-io-pipes`) and copies bytes both ways. No port opens. The relay rewrites the two
-  requests that name files, the download folder and files set on an `<input type=file>`, from Linux
+  requests that name files, the download folder and the files `upload` sets, from Linux
   paths to Windows ones. Each profile's Chrome
   files live on the Windows disk under `%LOCALAPPDATA%\patchrome\wsl\<profile>-<hash>`, next to a
   Linux profile folder that holds the socket and sessions.
@@ -212,7 +214,8 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `tabs [--all]` | your tabs; `--all` lists every session's, read-only |
 | `switch <tab>`, `close [tab]` | among your own tabs |
 | `tabs --open`, `tabs --shared`, `adopt <chrome-tab-id>`, `release [tab]` | [personal profile](#personal-profile): list your own Chrome's tabs, take one into the session, hand it back |
-| `snapshot [--inline\|--out <file>]` | accessibility tree with `@refs`, iframes included, to a file |
+| `snapshot [--inline\|--out <file>]` | accessibility tree of the whole page with `@refs`, iframes included, to a file |
+| `snapshot --viewport`, `snapshot --ref <ref>`, `snapshot --selector <css>` | only what the viewport shows, or one element and what is in it; any locator works |
 | `click <ref>\|<element>`, `fill <ref>\|<element> <text>`, `press <key>` | act on the page; `<element>` is a locator, see [Scripting](#scripting) |
 | `click --selector <css> [--frame <iframe-css>]` | act on elements a snapshot cannot show: CSS pierces closed shadow roots |
 | `click --at <x>,<y>` | trusted click at viewport pixels, reaching any iframe under the point |
@@ -220,10 +223,16 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `hover <ref>\|<element>\|--at <x>,<y>` | move the tab's own pointer there: it moves like a hand and never takes your cursor |
 | `drag <ref>\|<element>\|--at <x>,<y> --to <x>,<y>\|<ref>` | press, travel, release, for canvas apps; `--button` and `--hold` as on `click` |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
+| `--note <text>` on `click`, `hover`, `drag` and `scroll` | a label beside the pointer that tells you what the agent is about to do |
+| `select <ref>\|<element> <option>...` | pick options of a `<select>` by label or value; an unknown option fails at once and lists the valid ones |
+| `upload <ref>\|<element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens; a file outside the working folder [waits for you](#approving-uploads) |
+| `download <ref>\|<element> [--out <file>]` | click, wait for the download to finish and save it, to the session folder unless `--out` names a file; raise `--timeout-ms` for a big one |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
+| `handoff <reason>` | raise the tab and ask you, in a small window, to do one step in it |
 | `text [<element>] [--inline\|--out <file>]` | visible text; over 2 KB goes to a file |
+| `text [--pages 3\|3-4\|1,5-6]` | in a tab that shows a PDF: the text of its pages |
 | `screenshot [--full] [<element>] [--out <file>\|<file>]` | PNG to a file |
 | `eval <js> [--main-world] [--inline\|--out <file>]` | run JS, print JSON |
 | `eval --file <script.js>`, `eval -` | run a script from a file or stdin |
@@ -255,10 +264,11 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `config set default-profile <name>`, `config unset default-profile` | the profile a command uses without `--profile` |
 | `profile list` | every profile and its mode |
 | `help [command]`, `<command> --help`, `version` | usage for all commands or one; the release in use |
-| `audit [--count <n>]` | recent login copies into and out of profiles, with who approved them, and proxy changes |
+| `audit [--count <n>]` | recent login copies into and out of profiles and uploads from outside the working folder, with who approved them, and proxy changes |
 | `session`, `session close` | your session, its label, tab group and tabs; close them all |
 | `session label <text>` | say what the session is doing; shown in its Chrome tab group title |
 | `session history [--format sh\|jsonl] [--out <file>]` | the session's working commands as a replayable script; `session history clear` empties it |
+| `run <file.ts\|file.js>`, `run -` | run a script with `browser` connected, from a file or stdin; its arguments follow `--` |
 | `pipe [--bail]` | JSON requests on stdin, one JSON response per line on stdout |
 | `sessions [pattern]` | every session in the daemon, with tab counts and labels |
 | `session close <session\|pattern>` | close other sessions by name or glob; a plain name never matches as a glob |
@@ -273,9 +283,35 @@ Plain text by default, a few lines an agent can read cheaply. Pass `--json` for 
 {"ok":true,"data":{"path":"/Users/you/.cache/patchrome/stealth/sessions/readme-example/snapshot-t3-1.yml","url":"https://en.wikipedia.org/wiki/Web_browser","title":"Web browser - Wikipedia","refCount":993}}
 ```
 
+When a page opened a tab since your session's last reply, the CLI names it on stderr, so a redirected stdout
+holds the answer alone. `--json` adds an `opened` array of `{id, url}` instead. Your current tab stays the same:
+
+```
+clicked link "Invoice"
+url: https://shop.example/orders
+title: Orders
+opened: t4 https://shop.example/invoice/17
+hint: patchrome switch t4
+```
+
+A tab that opens after the reply appears in the next one. An error, `watch` and `console --follow` do not
+list tabs; the next reply that succeeds does.
+
 Snapshots of real pages are large. Measured during the M1 run on 13 September 2026: 18 to 278 KB
 for Wikipedia articles, and 49 KB for a Hacker News thread. That is why they go to disk, and why the
 agent greps them for what it needs.
+
+A part of the page is cheaper. Measured on two generated pages in a 1050x861 viewport:
+
+| Page | Whole | `--viewport` | One element |
+|---|---|---|---|
+| shop list, 5,011 elements | 259 KB | 2 KB | 0.2 KB, one product |
+| mail app, 3,513 elements | 162 KB | 12 KB | 106 KB, its list of 900 messages |
+
+The bytes shrink, the time does not: each form takes a snapshot of the whole page too, so that refs keep working. A ref
+from any form works in every command until the page navigates. `--viewport` ends with a line such as
+`# viewport: 700 px above, 1564 px below`. In every form, `[more below]` on a line, or above, left or right, marks a
+container that scrolls and hides content there.
 
 ### Errors
 
@@ -288,20 +324,49 @@ closed set:
 | `ref_stale` | the page navigated since your last snapshot | `patchrome snapshot` |
 | `dialog_open` | an alert, confirm or prompt is open and the page is paused | `patchrome dialog accept` or `patchrome dialog dismiss` |
 | `timeout` | the element or page did not arrive in time; a blocked click names the element that covers the target | snapshot, or raise `--timeout-ms` |
-| `navigation_failed` | DNS, TLS or connection failure | check the URL |
+| `navigation_failed` | DNS, TLS or connection failure, or a download that broke off | check the URL |
 | `daemon_unreachable` | the daemon is down, did not start, or stopped answering and was killed | `patchrome daemon logs`, then run the command again |
 | `daemon_outdated` | the daemon was started by a newer or unrelated patchrome build | `npx -y patchrome@latest`, or `patchrome daemon stop` when no agent is browsing |
 | `bad_args` | wrong usage, or a JS error in `eval` | read the message |
 | `unsupported_in_stealth` | the command needs a debug profile | rerun with `--profile debug` |
-| `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings | rerun with `--profile stealth` |
+| `unsupported_in_personal` | the command would read or change your own Chrome's logins or network settings, or the extension cannot do it | rerun with `--profile stealth` |
 | `copy_denied` | the person did not approve a login copy | approve the prompt, or run the command yourself |
+| `upload_denied` | the person did not approve an upload from outside the working folder, or a file changed after it was checked | approve the prompt, or upload the file yourself |
 | `adopt_denied` | the person denied `adopt`, or the site is on the blocked list | ask the person, or have them click Share this tab |
+| `handoff_pending` | the person has your tab, or answered and nobody has read it yet | run the same `handoff` again |
+| `handoff_declined` | the person clicked Can't do this or closed the window | tell the person what the page needs |
 | `no_display` | Linux, and the shell has no X or Wayland display | `DISPLAY=:20 patchrome session`, with a display from the hint |
 | `setup_required` | this machine needs a change before patchrome can run Chrome, such as WSL in NAT networking mode | follow the hint |
 | `proxy_auth_failed` | a proxy refused its stored password, or asked for one and none is stored | fix the password with `proxy add` |
 | `proxy_unreachable` | a proxy is down, has an invalid certificate, or refused the site | `patchrome proxy test <url>` |
 
 A stale ref fails at once. Plain Playwright would wait out the full timeout on it.
+
+### Downloads
+
+`download` saves under the name the site suggests, cut down to a plain file name. A name already taken in the
+session folder gets `-2`, `-3` and so on, while `--out` replaces the file it names. The timeout covers the whole
+command: a download still running when it ends is cancelled. When the click starts no download, the command
+fails with `timeout`, and the hint names the new tab if the click opened one.
+
+### PDFs
+
+In a tab that shows a PDF, `text` prints the file's text, all of it or the pages in `--pages`:
+
+```bash
+patchrome open https://example.com/report.pdf
+patchrome text --pages 3-4
+# pdf: 12 pages, printed 3-4
+# --- page 3 ---
+# ...
+```
+
+patchrome reads the bytes that Chrome's viewer already loaded. When Chrome no longer holds them, it has Chrome load the
+file again for the tab, with the tab's cookies, proxy and isolated session. A PDF can have up to 50 MB. A separate
+process parses it with [unpdf](https://github.com/unjs/unpdf), which runs no script from the file, and it ends when
+the command's timeout does. Text comes in the order the file draws it: most two-column files read column by column,
+and one drawn row by row reads across. A page without text, such as a scan, gets a `note:`; read it with `screenshot`.
+A file locked with a password, a damaged file and a page past the last are `bad_args`.
 
 ### The pointer
 
@@ -328,11 +393,46 @@ started with until `patchrome daemon stop`:
 | `plain` | a flat dart in Chrome's inspector overlay, outside the page altogether |
 | `hidden` | nothing |
 
+`click`, `hover`, `drag` and `scroll` take `--note "open refund form"`: a label of at most 60 characters beside the
+pointer. It shows while the action runs, fades about a second later, and adds no wait. `screenshot`, `snapshot` and
+`text` leave it out, and a navigation removes it. While it shows, it takes the place of the rings and the trail.
+Only the `rich` look draws it: Chrome's inspector overlay, which `plain` uses, has no text for a label.
+In the `rich` look, a page that inspects its root's styles could read the note.
+
 On a page that styles its root's `::before` or `::after` itself, or transforms its root, `rich` draws the
-`plain` dart for that page, so the page keeps its own look. Use `plain` on a site that fingerprints hard.
+`plain` dart for that page and no note, so the page keeps its own look. Use `plain` on a site that fingerprints hard.
 
 `--hold primary` holds Command on a Mac and Control on Windows and Linux, so one script selects several
 things on each.
+
+### Handing a step to you
+
+Some steps are yours: a 2FA code, a consent screen, a payment check. The agent runs `handoff` with the reason:
+
+```bash
+patchrome handoff "Type the 2FA code from your phone"
+# handoff: done after 48 s
+# url: https://bank.example/accounts
+# title: Accounts
+```
+
+The tab comes forward, and a small Chrome window shows the site, the reason, the session's name and two buttons:
+Done, and Can't do this. It opens beside the tab's window when the screen has room, and its Show tab button brings
+the tab back to the front. On Windows and WSL it opens above your other windows and leaves the keyboard where you
+type; the tab's window can stay behind them until you click Show tab. Nothing is added to the page. Closing the window counts as Can't do this, which the agent
+gets as `handoff_declined`. If the tab closes, the window closes too and the agent gets `tab_gone`.
+
+- The command waits 10 minutes, or `--timeout-ms`. The window outlives it: when the agent's shell ends or the time
+  passes, the next `handoff` of the session joins the same window, or returns at once with the answer you gave.
+  An answer is handed out once.
+- Until the agent has read the answer, its commands that touch a tab fail with `handoff_pending`. Other sessions
+  carry on.
+- While you act, the session's network log, HAR recording and `watch` keep nothing: a request can carry the code.
+  In a debug profile, the console and a running trace still record.
+- A waiting session is not parked after 15 idle minutes, and the daemon does not exit for idleness. A daemon
+  restart ends the wait; the next `handoff` opens a new window.
+- The bundled extension opens the window. In a personal profile the patchrome extension does; one from before
+  0.5.0 gives `setup_required`, and `patchrome extension update` fixes it.
 
 ### Waiting for a page
 
@@ -431,19 +531,44 @@ coprocess, one pipe answers a program's commands with no process start per step.
 one pipe took 0.23 s in total on an M-series Mac, against 0.06 s per CLI call from an installed package,
 0.10 s from a checkout and 0.4 s through `npx -y patchrome@latest`.
 
-**Node library.** The same requests, without a child process:
+**`patchrome run`.** Runs a TypeScript or JavaScript file with `browser` connected to your session. The project
+needs no install, and top-level `await` works:
+
+```ts
+// prices.ts: patchrome run prices.ts -- laptops
+const [category] = process.argv.slice(2);
+await browser.open(`https://shop.example/${category}`);
+await browser.click({ role: "button", name: "Show all" });
+console.log(await browser.extract({ rows: ".product", fields: { name: "h2", price: ".price" } }));
+```
+
+In PowerShell write the `--` in quotes, `patchrome run prices.ts '--' laptops`, since it drops a bare one.
+`run -` reads the script from stdin. The working folder is yours. Node strips the types without checking them.
+A command that fails and is not caught prints as the CLI prints it, with the same exit code. A script runs as
+you, with everything Node can do: read one from somebody else before you run it.
+
+**JavaScript library.** `browser` is what `connect()` returns, and `import { connect } from "patchrome"` works in
+such a script too. In your own program, install the package:
 
 ```ts
 import { CommandError, connect } from "patchrome";
 
 const browser = connect({ session: "prices" });
-await browser.run("open", "https://shop.example");
-const { rows } = await browser.run("extract", "schema.json", "--inline");
-await browser.stream(["watch", "--events", "response", "--count", "3"], (event) => console.log(event));
+await browser.open("https://shop.example");
+await browser.fill({ label: "Search" }, "laptop");
+const { path } = await browser.download({ text: "Price list" });
+await browser.run("session", "close");
 ```
 
-`run` resolves to what `--json` puts under `data` and throws a `CommandError` with the `code`. An idle
-connection does not keep the process alive.
+The methods have the CLI's names: `open`, `goto`, `reload`, `snapshot`, `click`, `fill`, `select`, `upload`,
+`download`, `hover`, `drag`, `scroll`, `press`, `type`, `text`, `eval`, `extract`, `wait`, `screenshot`, `tabs`,
+`switch`, `close` and `handoff`. An element is a ref such as `"@f1e42"`, or one of `{ role, name }`, `{ text }`,
+`{ label }` and `{ selector }`. A failed command throws a `CommandError` with the `code`.
+[scripting.md](skills/patchrome/references/scripting.md) lists what each method returns.
+
+`run(...words)` sends any other command and resolves to what `--json` puts under `data`. `stream` does it for
+`watch` and `console --follow`. The methods and `run` share the session's one current tab, its history and its
+approvals. An idle connection does not keep the process alive.
 
 **Sessions in scripts.** A script resolves its session the same way the CLI does. Started by Claude
 Code, it shares the agent's session and tabs. Two scripts started from the same terminal share the
@@ -540,7 +665,26 @@ not be shown. No setting skips the prompt.
 These are guard rails for agents that follow the skill, not a security boundary. An agent running as
 your user can copy Chrome's cookie files and open them itself, and none of this would see it.
 
-Limits:
+### Approving uploads
+
+`upload` sends a file inside the caller's working folder without a question. Any other file waits for a person,
+through the same prompts as a login copy: Touch ID, Windows Hello, or on Linux no prompt, a notification and the
+audit log. The prompt names each file, its size and the site that gets it. `upload_denied` means the person
+cancelled or a minute passed. The wait does not count against `--timeout-ms`.
+
+- Real paths are compared, so a symlink in the working folder that leads out of it counts as outside.
+- With Chrome on Windows a symlink sends the file it leads to, under that file's name.
+- A working folder that is your home folder, or above it, counts as no working folder: every file asks. On WSL the
+  same holds for your Windows home folder.
+- The working folder is the one the CLI, `patchrome pipe` or the Node program runs in.
+- Each file is looked up again right before it is sent. One whose real path or size changed since the check is
+  refused with `upload_denied`. A rewrite that keeps the size is not noticed.
+- Every upload from outside is appended to the same audit log, approved or not. No setting skips the prompt.
+
+This is a guard rail too, not a security boundary: an agent running as your user can copy a file into its working
+folder first.
+
+### Limits of login copies
 
 - Google accounts sign in with device-bound sessions, so an imported Google login may be refused.
   Use `login` in patchrome for those.
@@ -663,7 +807,7 @@ its default profile.
 patchrome extension install      # copies the extension and its bridge to ~/.patchrome, opens chrome://extensions
 # there: Developer mode -> Load unpacked -> ~/.patchrome/extension (the path is on the clipboard: Cmd+Shift+G, paste;
 # on Windows paste it into the file dialog's Folder box)
-patchrome extension status       # connected: Chrome runs extension 0.4.0
+patchrome extension status       # connected: Chrome runs extension 0.5.0
 
 patchrome --profile personal open https://github.com/notifications
 patchrome --profile personal snapshot
@@ -713,6 +857,9 @@ What differs from a stealth profile:
 - `cookies` lists only the current page's cookies. `login`, `state save|load|export|import`, `open --isolated`
   and proxy changes are refused with `unsupported_in_personal`, because they would read or change your own
   Chrome's logins or network settings. Debug commands are refused as in a stealth profile.
+- `download` is refused: the extension cannot tell your Chrome where to save a file. A `click` on the link lets
+  Chrome save it to your own Downloads folder.
+- `upload` needs Allow access to file URLs, a switch on the patchrome card in `chrome://extensions`.
 - Every agent session on this machine that names the profile can open any site you are signed in to, unless
   the site is on the blocked list. `stealth` stays the default for that reason. To change the default:
 
@@ -742,7 +889,7 @@ says when the running version and this patchrome's version differ. The extension
 - **M4, hardening** (done): tabs reopen after a daemon restart, `--isolated` sessions with their own
   cookies, session folder pruning, an installable npm package.
 - **M5, scripting** (done): locators, `--inline` and `--out`, `network get --url`, `pipe`, session
-  history with refs rewritten as locators, the Node library, and examples in sh, Python, Node and Go.
+  history with refs rewritten as locators, the JavaScript library, and examples in sh, Python, Node and Go.
 - **WSL** (done): the Windows Chrome through a pipe relay, and `state import` from it.
 - **Windows** (done): every profile on named pipes, and one daemon shared with WSL.
 - **Proxies** (done): HTTPS and HTTP proxies with passwords, host rules through a bundled extension, `proxy test`.
@@ -767,7 +914,7 @@ The integration tests start a real headed Chrome. Linux CI runs it under Xvfb. T
 - tabs reopening after `kill -9` of the daemon, isolated cookie jars, and a global install of the
   packed tarball
 - Chrome tab groups per session, labels, popups joining their opener's group, and groups after a restart
-- locators, output flags, `pipe` with ids and `--bail`, the Node library, and a flow recorded with refs
+- locators, output flags, `pipe` with ids and `--bail`, the JavaScript library, and a flow recorded with refs
   replaying from its jsonl and sh exports
 
 `spikes/` holds the throwaway scripts that settled the design: snapshot refs under Patchright, the

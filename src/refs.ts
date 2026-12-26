@@ -28,9 +28,11 @@ export class SnapshotGenerations {
     this.#navigationCount++;
   }
 
-  recordSnapshot(snapshot: string): void {
+  // The snapshot is always of the whole page, also when the reply showed a part of it: a ref replays as a role, a
+  // name and a position on the page. The refs differ from the page's only for a part the page's snapshot cannot see.
+  recordSnapshot(snapshot: string, refs = refsIn(snapshot)): void {
     this.#snapshotAtNavigation = this.#navigationCount;
-    this.#latestRefs = refsIn(snapshot);
+    this.#latestRefs = refs;
     this.#latestSnapshot = snapshot;
   }
 

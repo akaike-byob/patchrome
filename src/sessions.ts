@@ -27,6 +27,8 @@ interface Session {
   browserContextId: string | undefined;
   // What the agent is doing, shown after the session name in its Chrome tab group title.
   label: string | undefined;
+  // Tabs a page opened that no reply has named yet. The agent never asked for them, so it has to be told.
+  unreportedTabIds: Set<string>;
 }
 
 // What sessions.json keeps, so a restarted daemon can reopen each session's tabs.
@@ -119,7 +121,8 @@ export class SessionRegistry {
     });
     // A popup belongs to the session whose page opened it, and does not become current by itself.
     page.on("popup", (popup) => {
-      this.adoptPage(sessionName, popup, false);
+      const { id } = this.adoptPage(sessionName, popup, false);
+      session.unreportedTabIds.add(id);
       this.#onPopupAdopted();
     });
     this.#onTabAdopted(tab);
@@ -190,6 +193,22 @@ export class SessionRegistry {
       .filter((tab): tab is Tab => tab !== undefined && !tab.isClosed);
   }
 
+  // Tabs a page opened since the session's last reply. One the session already switched to is no news, and one
+  // that closed again, as a tab opened only to start a download does, is nothing to switch to.
+  unreportedTabs(sessionName: string): Tab[] {
+    const session = this.#sessions.get(sessionName);
+    if (!session) return [];
+    return this.openTabsOf(sessionName).filter(
+      (tab) => session.unreportedTabIds.has(tab.id) && tab.id !== session.currentTabId,
+    );
+  }
+
+  takeUnreportedTabs(sessionName: string): Tab[] {
+    const tabs = this.unreportedTabs(sessionName);
+    this.#sessions.get(sessionName)?.unreportedTabIds.clear();
+    return tabs;
+  }
+
   forget(sessionName: string): void {
     for (const tabId of this.#sessions.get(sessionName)?.tabIds ?? []) this.#tabs.delete(tabId);
     this.#sessions.delete(sessionName);
@@ -253,6 +272,7 @@ export class SessionRegistry {
         origins: new Set(),
         browserContextId: undefined,
         label: undefined,
+        unreportedTabIds: new Set(),
       };
       this.#sessions.set(name, session);
     }

@@ -33,7 +33,7 @@ _patchrome() {
     'config:set or unset the default profile'
     'goto:navigate the current tab'
     'reload:reload the current tab'
-    'snapshot:accessibility tree with refs'
+    'snapshot:accessibility tree with refs, of the page, the viewport or one element'
     'screenshot:PNG of the current tab'
     'text:visible text'
     'eval:run a JS expression'
@@ -45,10 +45,14 @@ _patchrome() {
     'drag:press, move and release the pointer'
     'scroll:turn the wheel over a ref, locator or point'
     'fill:fill a ref or locator'
+    'select:pick options of a dropdown by label or value'
+    'upload:put files into a file input or a file chooser'
+    'download:click a ref or locator and save the file it downloads'
     'press:press a key'
     'type:type text into the focused element'
     'dialog:accept or dismiss an alert, confirm or prompt'
     'challenge:detect a CAPTCHA, or hand it to a person'
+    'handoff:ask a person to do one step in the tab, and wait for the answer'
     'network:list, get or record requests'
     'route:block or mock requests'
     'login:sign in by hand in a visible tab'
@@ -64,7 +68,8 @@ _patchrome() {
     'session:show, label or close sessions'
     'sessions:list sessions'
     'daemon:status, stop or logs'
-    'audit:recent login copies and their approvals'
+    'audit:recent login copies and uploads, and their approvals'
+    'run:run a TypeScript or JavaScript file with a connected browser'
     'pipe:run JSON requests from stdin'
     'completions:print a shell completion script'
   )
@@ -83,6 +88,7 @@ _patchrome() {
 
   local -a pointer_target_args
   pointer_target_args=('--at[viewport point]:x,y:' '--ref[ref from the latest snapshot]:ref:')
+  local note_arg='--note[label beside the pointer]:text:'
   local hold_arg='--hold[keys held meanwhile]:keys:_values -s , key shift control alt meta primary'
 
   _arguments -C \\
@@ -119,12 +125,17 @@ _patchrome() {
         cdp) (( CURRENT == 2 )) && _values 'action' help ;;
         completions) _values 'shell' zsh ;;
         wait) _arguments $locator_args '--url[URL glob]:glob:' '--title[title text]:text:' '--gone[wait for it to go away]' '--load[load state]:state:(load domcontentloaded networkidle)' ;;
-        click) _arguments $locator_args $pointer_target_args '--button[mouse button]:button:(left right middle)' '--double[double click]' $hold_arg ;;
-        hover) _arguments $locator_args $pointer_target_args ;;
-        drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg ;;
-        scroll) _arguments $locator_args $pointer_target_args $hold_arg '1:direction:(up down left right)' '2:pixels:' ;;
-        fill) _arguments $locator_args ;;
-        text|screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        click) _arguments $locator_args $pointer_target_args '--button[mouse button]:button:(left right middle)' '--double[double click]' $hold_arg $note_arg ;;
+        hover) _arguments $locator_args $pointer_target_args $note_arg ;;
+        drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg $note_arg ;;
+        scroll) _arguments $locator_args $pointer_target_args $hold_arg $note_arg '1:direction:(up down left right)' '2:pixels:' ;;
+        fill|select) _arguments $locator_args ;;
+        download) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '--out[write to a file]:file:_files' ;;
+        upload) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '*:file:_files' ;;
+        snapshot) _arguments $locator_args '--viewport[only what the viewport shows]' '--ref[ref from the latest snapshot]:ref:' '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        text) _arguments $locator_args '--pages[pages of a PDF]:pages, such as 1,5-6:' '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
+        run) _arguments '1:script:_files -g "*.(ts|js|mts|mjs)"' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
         dialog) _values 'answer' accept dismiss ;;
         challenge) _arguments '--handoff[raise the tab and wait for a person]' ;;

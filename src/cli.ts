@@ -53,9 +53,11 @@ tabs and navigation
   reload [--wait ...]
 
 reading
-  snapshot [--inline | --out <file>]
+  snapshot [--viewport | --ref <ref> | <element>] [--inline | --out <file>]
+        the whole page, what the viewport shows, or one element and what is in it
   screenshot [--full] [<element>] [--out <file> | <file>]
   text [<element>] [--inline | --out <file>]
+  text [--pages 3 | 3-4 | 1,5-6] [--inline | --out <file>]                         a tab that shows a PDF
   eval <js> | --file <script.js> | - [--main-world] [--inline | --out <file>]      - reads the script from stdin
   extract <schema.json|inline-json> [<element>] [--inline | --out <file>]
 
@@ -72,11 +74,18 @@ acting
   drag <ref> | <element> | --at <x>,<y>  --to <x>,<y>|<ref>  [--button ...] [--hold ...]
   scroll up|down|left|right [<px>] [--ref <ref> | <element> | --at <x>,<y>] [--hold ...]
         wheel under the pointer, 400 px unless given; $PATCHROME_POINTER=rich|plain|hidden draws the pointer
+        click, hover, drag and scroll take --note <text>: a label beside the pointer for the person watching
   fill <ref> <text> | fill <element> <text>
+  select <ref> <option>... | select <element> <option>...
+        an option is its label or its value; several go to a multiple select
+  upload <ref> <file>... | upload <element> <file>...
+        a file outside the working folder waits for the person to approve it
+  download <ref> | <element> [--out <file>]       clicks it and saves the file; raise --timeout-ms for a big one
   type <text>
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
   challenge [--handoff]
+  handoff <reason>                                a window asks the person to act in the tab; waits up to 10 min
 
 network
   network list [--url <glob>] [--type xhr,fetch] [--status 4xx] [--inline | --out <file>]
@@ -105,6 +114,7 @@ proxies (every session in the profile shares them)
   proxy clear
 
 scripting
+  run <file.ts|file.js> | - [-- <argument>...]     a script with \`browser\` connected; - reads it from stdin
   pipe [--bail]                          JSON requests on stdin, one JSON response per line on stdout
   session history [--format sh|jsonl] [--out <file>]
   session history clear
@@ -129,7 +139,7 @@ lifecycle
   session close [session|pattern]
   sessions [pattern]
   daemon status|stop|logs
-  audit [--count <n>]
+  audit [--count <n>]                             recent login copies, uploads from outside, proxy changes
   completions zsh
   help [command]
   version`;
@@ -180,6 +190,16 @@ export type LocalAction =
       isClear: boolean;
       isJson: boolean;
     }
+  | {
+      kind: "run-script";
+      profile: string;
+      session: string;
+      // Undefined reads the script from stdin.
+      file: string | undefined;
+      scriptArgs: string[];
+      timeoutMs: number | undefined;
+      isJson: boolean;
+    }
   | { kind: "pipe"; profile: string; session: string; isBail: boolean };
 
 export function parseCli(
@@ -187,8 +207,9 @@ export function parseCli(
   env: NodeJS.ProcessEnv,
   sessionFallback: () => string,
 ): ParsedCli | LocalAction {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: argv,
+    tokens: true,
     allowPositionals: true,
     strict: true,
     options: cliOptions,
@@ -210,6 +231,7 @@ export function parseCli(
   // also wait up to a minute for the person to approve the copy.
   const defaultTimeoutMs =
     verb === "login" ||
+    verb === "handoff" ||
     verb === "watch" ||
     (verb === "challenge" && values.handoff) ||
     (verb === "console" && values.follow)
@@ -218,7 +240,13 @@ export function parseCli(
         ? 120_000
         : // An element that is not there after 10 s does not turn up at 30 s; the agent learns of a wrong
           // target three times sooner.
-          verb === "click" || verb === "fill" || verb === "hover" || verb === "drag" || verb === "scroll"
+          verb === "click" ||
+            verb === "fill" ||
+            verb === "select" ||
+            verb === "upload" ||
+            verb === "hover" ||
+            verb === "drag" ||
+            verb === "scroll"
           ? 10_000
           : 30_000;
   const timeoutMs = values["timeout-ms"] === undefined ? defaultTimeoutMs : Number(values["timeout-ms"]);
@@ -252,12 +280,26 @@ export function parseCli(
   };
   const hasLocator = [values.selector, values.role, values.label, values.text].some((value) => value !== undefined);
   // The pointer flags mean something on some verbs only; elsewhere one would be dropped without a word.
-  const pointerFlags = { button: values.button, hold: values.hold, to: values.to, double: values.double || undefined };
+  const pointerFlags = {
+    button: values.button,
+    hold: values.hold,
+    to: values.to,
+    double: values.double || undefined,
+    note: values.note,
+  };
   const refuseUnusedPointerFlags = (...used: (keyof typeof pointerFlags)[]) => {
     const stray = (Object.keys(pointerFlags) as (keyof typeof pointerFlags)[]).find(
       (name) => pointerFlags[name] !== undefined && !used.includes(name),
     );
     if (stray !== undefined) throw new CommandError("bad_args", `${verb} takes no --${stray}`);
+  };
+  // `select` and `upload` take an element and then a list. With the element in a flag, every positional is in the list.
+  const elementThenList = (wordName: string) => {
+    const isElementInFlag = hasLocator || values.ref !== undefined || values.at !== undefined;
+    const ref = isElementInFlag ? values.ref : need(0, "ref");
+    const listed = isElementInFlag ? rest : rest.slice(1);
+    if (listed.length === 0) need(rest.length, wordName);
+    return { target: { ...element, ref, at: values.at }, listed };
   };
   const refuseExtra = (allowed: number) => {
     if (rest.length > allowed)
@@ -312,7 +354,7 @@ export function parseCli(
     case "snapshot":
       refuseExtra(0);
       command = "snapshot";
-      args = { inline: values.inline, out };
+      args = { ...element, at: values.at, viewport: values.viewport, inline: values.inline, out };
       break;
     case "screenshot": {
       refuseExtra(1);
@@ -333,7 +375,7 @@ export function parseCli(
     case "text":
       refuseExtra(0);
       command = "text";
-      args = { ...element, inline: values.inline, out };
+      args = { ...element, pages: values.pages, inline: values.inline, out };
       break;
     case "eval": {
       refuseExtra(1);
@@ -354,7 +396,7 @@ export function parseCli(
     }
     case "click":
       refuseExtra(1);
-      refuseUnusedPointerFlags("button", "hold", "double");
+      refuseUnusedPointerFlags("button", "hold", "double", "note");
       command = "click";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
       args = {
@@ -364,18 +406,19 @@ export function parseCli(
         button: values.button,
         double: values.double,
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "hover":
       refuseExtra(1);
-      refuseUnusedPointerFlags();
+      refuseUnusedPointerFlags("note");
       command = "hover";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
-      args = { ...element, ref: rest[0] ?? values.ref, at: values.at };
+      args = { ...element, ref: rest[0] ?? values.ref, at: values.at, note: values.note };
       break;
     case "drag":
       refuseExtra(1);
-      refuseUnusedPointerFlags("button", "hold", "to");
+      refuseUnusedPointerFlags("button", "hold", "to", "note");
       command = "drag";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
       if (values.to === undefined)
@@ -387,12 +430,13 @@ export function parseCli(
         to: values.to,
         button: values.button,
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "scroll":
       // The ref goes in --ref: the positionals are the direction and the distance.
       refuseExtra(2);
-      refuseUnusedPointerFlags("hold");
+      refuseUnusedPointerFlags("hold", "note");
       command = "scroll";
       args = {
         ...element,
@@ -400,19 +444,41 @@ export function parseCli(
         direction: need(0, "up|down|left|right"),
         distancePx: rest[1],
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "fill":
-      // With a locator flag the only positional is the text.
+      // With the element in a flag the only positional is the text.
       refuseUnusedPointerFlags();
       command = "fill";
-      if (hasLocator) {
+      if (hasLocator || values.ref !== undefined) {
         refuseExtra(1);
         args = { ...element, fillText: need(0, "text") };
       } else {
         refuseExtra(2);
         args = { ...element, ref: need(0, "ref"), fillText: need(1, "text") };
       }
+      break;
+    case "select": {
+      refuseUnusedPointerFlags();
+      const { target, listed } = elementThenList("option");
+      command = "select";
+      args = { ...target, options: listed };
+      break;
+    }
+    case "upload": {
+      refuseUnusedPointerFlags();
+      const { target, listed } = elementThenList("file");
+      command = "upload";
+      args = { ...target, files: listed.map((file) => resolve(file)), workingDir: process.cwd() };
+      break;
+    }
+    case "download":
+      refuseExtra(1);
+      refuseUnusedPointerFlags();
+      command = "download";
+      if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
+      args = { ...element, ref: rest[0] ?? values.ref, at: values.at, out };
       break;
     case "type":
       refuseExtra(1);
@@ -428,6 +494,11 @@ export function parseCli(
       refuseExtra(0);
       command = "challenge";
       args = { handoff: values.handoff };
+      break;
+    case "handoff":
+      refuseExtra(1);
+      command = "handoff";
+      args = { reason: need(0, "reason") };
       break;
     case "press":
       refuseExtra(1);
@@ -767,6 +838,28 @@ export function parseCli(
       shouldStartDaemon = false;
       break;
     }
+    case "run": {
+      const terminatorIndex = tokens.find((token) => token.kind === "option-terminator")?.index ?? argv.length;
+      const wordCount = tokens.filter((token) => token.kind === "positional" && token.index < terminatorIndex).length;
+      if (wordCount > 2)
+        throw new CommandError(
+          "bad_args",
+          `run takes one script, got ${wordCount - 1} words`,
+          process.platform === "win32"
+            ? "script arguments follow --, which PowerShell passes on only in quotes: patchrome run script.ts '--' first second"
+            : "script arguments follow --: patchrome run script.ts -- first second",
+        );
+      const file = need(0, "file.ts|file.js|-");
+      return {
+        kind: "run-script",
+        profile,
+        session: values.session ?? sessionFallback(),
+        file: file === "-" ? undefined : resolve(file),
+        scriptArgs: rest.slice(1),
+        timeoutMs: values["timeout-ms"] === undefined ? undefined : timeoutMs,
+        isJson: values.json,
+      };
+    }
     case "pipe":
       refuseExtra(0);
       return { kind: "pipe", profile, session: values.session ?? sessionFallback(), isBail: values.bail };
@@ -802,7 +895,7 @@ function schemaArg(raw: string): string {
 // These never touch the daemon: logs, audit and history read files, and a profile must exist before its
 // daemon starts.
 export async function localActionData(
-  action: Exclude<LocalAction, { kind: "completions" | "pipe" }>,
+  action: Exclude<LocalAction, { kind: "completions" | "pipe" | "run-script" }>,
 ): Promise<CommandData> {
   switch (action.kind) {
     case "logs": {
@@ -817,7 +910,7 @@ export async function localActionData(
       const { entries, unreadableLines } = await readAuditLog(auditLogPathFrom());
       const shown = entries.slice(-action.count);
       const lines = [
-        ...(entries.length === 0 ? ["no copies or proxy changes recorded"] : shown.map(auditLine)),
+        ...(entries.length === 0 ? ["no copies, uploads or proxy changes recorded"] : shown.map(auditLine)),
         ...(unreadableLines.length > 0
           ? [`unreadable lines in ${auditLogPathFrom()}: ${unreadableLines.join(" ")}`]
           : []),
@@ -960,6 +1053,8 @@ function print(response: DaemonResponse, isJson: boolean): number {
     process.stdout.write(
       isJson ? `${JSON.stringify({ ok: true, data: response.data.fields })}\n` : `${response.data.lines.join("\n")}\n`,
     );
+    const { notices = [] } = response.data;
+    if (!isJson && notices.length > 0) process.stderr.write(`${notices.join("\n")}\n`);
     return 0;
   }
   const { error } = response;
@@ -982,7 +1077,7 @@ export async function withEvalScript(args: CommandArgs): Promise<CommandArgs> {
   }
 }
 
-async function textFromStdin(flag: string, example: string): Promise<string> {
+export async function textFromStdin(flag: string, example: string): Promise<string> {
   if (process.stdin.isTTY) throw new CommandError("bad_args", `${flag} reads a pipe`, example);
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
@@ -1005,10 +1100,14 @@ function nothingRunningAnswer(parsed: ParsedCli, err: unknown): CommandData | un
   }
 }
 
+function wordsBeforeTerminator(argv: string[]): string[] {
+  const terminatorIndex = argv.indexOf("--");
+  return terminatorIndex === -1 ? argv : argv.slice(0, terminatorIndex);
+}
+
 // `--help` and `--version` are answered before parsing, which would refuse them as unknown flags.
 function helpOrVersion(argv: string[]): string | undefined {
-  const terminatorIndex = argv.indexOf("--");
-  const words = terminatorIndex === -1 ? argv : argv.slice(0, terminatorIndex);
+  const words = wordsBeforeTerminator(argv);
   const [verb] = words.filter((word) => !word.startsWith("-"));
   if (verb === "version" || words.includes("--version") || words.includes("-V")) return currentBuildId();
   if (words.includes("--help") || words.includes("-h")) return usageFor(verb === "help" ? undefined : verb);
@@ -1073,7 +1172,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(`${answer}\n`);
     return 0;
   }
-  const isJson = argv.includes("--json");
+  const isJson = wordsBeforeTerminator(argv).includes("--json");
   const sessionFallback = () => resolveSessionName(process.env, process.ppid, lookupProcess);
   try {
     const parsed = parseCli(argv, process.env, sessionFallback);
@@ -1082,6 +1181,10 @@ async function main(argv: string[]): Promise<number> {
         case "completions":
           process.stdout.write(zshCompletionScript);
           return 0;
+        case "run-script": {
+          const { runScript } = await import("./script.ts");
+          return await runScript(parsed, (error) => print({ id: 0, ok: false, error: error.toBody() }, parsed.isJson));
+        }
         case "pipe":
           return await runPipe({
             input: process.stdin,

@@ -52,6 +52,9 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "drag":
     case "scroll":
     case "fill":
+    case "select":
+    case "upload":
+    case "download":
     case "type":
     case "press":
     case "dialog":
@@ -72,6 +75,8 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "state-save":
     case "state-load":
     case "state-import":
+      return true;
+    case "handoff":
       return true;
     case "challenge":
       return args.handoff === true;
@@ -186,11 +191,19 @@ export function replayStep(
         notes.push("--to is a ref from the recording; replace it with a point");
       break;
     }
+    case "upload":
+      notes.push(
+        "relative file paths start at the folder the script runs in, and a file outside that folder waits for the person to approve",
+      );
+      break;
     case "login":
       notes.push("waits for a person to sign in");
       break;
     case "challenge":
       notes.push("waits for a person to solve a CAPTCHA");
+      break;
+    case "handoff":
+      notes.push("waits for a person to act in the tab");
       break;
     case "state-import":
     case "state-load":
