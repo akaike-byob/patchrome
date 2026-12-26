@@ -82,6 +82,7 @@ acting
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
   challenge [--handoff]
+  handoff <reason>                                a window asks the person to act in the tab; waits up to 10 min
 
 network
   network list [--url <glob>] [--type xhr,fetch] [--status 4xx] [--inline | --out <file>]
@@ -215,6 +216,7 @@ export function parseCli(
   // also wait up to a minute for the person to approve the copy.
   const defaultTimeoutMs =
     verb === "login" ||
+    verb === "handoff" ||
     verb === "watch" ||
     (verb === "challenge" && values.handoff) ||
     (verb === "console" && values.follow)
@@ -468,6 +470,11 @@ export function parseCli(
       refuseExtra(0);
       command = "challenge";
       args = { handoff: values.handoff };
+      break;
+    case "handoff":
+      refuseExtra(1);
+      command = "handoff";
+      args = { reason: need(0, "reason") };
       break;
     case "press":
       refuseExtra(1);

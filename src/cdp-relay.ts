@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { settleWithin } from "./deadline.ts";
+import type { HandoffAnswer, HandoffRequest } from "./handoffs.ts";
 import { CommandError } from "./protocol.ts";
 import type { TabGroupColor, TabGroupSummary } from "./tab-groups.ts";
 
@@ -44,6 +45,7 @@ type ExtensionRequest =
   | { kind: "listTabs"; scope: PersonTabScope }
   | { kind: "adoptTab"; tabId: number; session: string; approvalWaitMs: number }
   | { kind: "releaseTab"; tabId: number }
+  | ({ kind: "askForHandoff"; tabId: number } & HandoffRequest)
   | { kind: "letGoOfEveryTab" };
 
 export const personTabScopes = ["open", "shared"] as const;
@@ -195,6 +197,26 @@ export class CdpRelay {
   // Detaches a tab the person owns and leaves it open.
   async releaseTab(targetId: string): Promise<void> {
     await this.#ask({ kind: "releaseTab", tabId: this.#tabOfTarget(targetId) });
+  }
+
+  // Settles when the person answers in the extension's window, which can take hours.
+  async askForHandoff(targetId: string, request: HandoffRequest): Promise<HandoffAnswer> {
+    try {
+      return (await this.#ask({
+        kind: "askForHandoff",
+        tabId: this.#tabOfTarget(targetId),
+        ...request,
+      })) as HandoffAnswer;
+    } catch (err) {
+      // An extension from before this message answers that it does not know the kind.
+      if (err instanceof Error && err.message.startsWith("unknown kind"))
+        throw new CommandError(
+          "setup_required",
+          "the patchrome extension in Chrome is too old for a handoff",
+          "run `patchrome extension update`",
+        );
+      throw err;
+    }
   }
 
   async isAnswering(timeoutMs: number): Promise<boolean> {

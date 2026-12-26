@@ -5,6 +5,7 @@ import { CdpRelay, extensionSetupHint, type PersonTab, type PersonTabScope } fro
 import { settleWithin } from "./deadline.ts";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { playwrightCookieOf, type BrowserEngine, type DebuggingEndpoint, type ProxyFailure } from "./engine.ts";
+import type { HandoffRequest, HandoffWindow } from "./handoffs.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import type { OriginStorage } from "./origin-storage.ts";
 import { isSocketListening } from "./paths.ts";
@@ -147,6 +148,14 @@ export class PersonalChromeEngine implements BrowserEngine {
     const closed = new Promise<void>((done) => page.once("close", () => done()));
     await this.#requireRelay().releaseTab(await this.#targetIdOf(page));
     await closed;
+  }
+
+  // The extension closes the window itself when the tab closes or is handed back, which is the only other end.
+  askForHandoff(page: Page, request: HandoffRequest): HandoffWindow {
+    return {
+      answer: this.#targetIdOf(page).then((targetId) => this.#requireRelay().askForHandoff(targetId, request)),
+      close: async () => {},
+    };
   }
 
   async listPersonTabs(scope: PersonTabScope): Promise<PersonTab[]> {

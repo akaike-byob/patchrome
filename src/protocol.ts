@@ -16,6 +16,8 @@ export const errorCodes = [
   "copy_denied",
   "upload_denied",
   "adopt_denied",
+  "handoff_pending",
+  "handoff_declined",
   "no_display",
   "setup_required",
   "proxy_auth_failed",
@@ -45,6 +47,7 @@ export const commandNames = [
   "type",
   "dialog",
   "challenge",
+  "handoff",
   "screenshot",
   "text",
   "eval",
@@ -171,6 +174,8 @@ export function exitCodeFor(code: ErrorCode): number {
     case "copy_denied":
     case "upload_denied":
     case "adopt_denied":
+    case "handoff_pending":
+    case "handoff_declined":
     case "no_display":
     case "setup_required":
     case "proxy_auth_failed":

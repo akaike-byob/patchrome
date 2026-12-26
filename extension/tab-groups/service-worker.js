@@ -53,5 +53,54 @@ globalThis.patchromeUngroupEveryTab = async () => {
   if (groupedTabIds.length > 0) await chrome.tabs.ungroup(groupedTabIds);
 };
 
+// A request to a person, in a window of its own: the page the person works in gets nothing added to it.
+const handoffWindowSize = { width: 420, height: 260 };
+const openHandoffs = new Map();
+
+globalThis.patchromeAskForHandoff = async ({ questionId, targetId, session, reason, site }) => {
+  const query = new URLSearchParams({ questionId, session, reason, site });
+  // Chrome hides an isolated session's tab from extensions. The window then opens without its Show tab button.
+  const [tab] = await tabsOfTargets([targetId]).catch(() => []);
+  if (tab !== undefined) query.set("tabId", tab.id);
+  return new Promise((answer, fail) => {
+    const handoff = { windowId: undefined, answer };
+    openHandoffs.set(questionId, handoff);
+    chrome.windows
+      .create({ url: `handoff.html?${query}`, type: "popup", focused: true, ...handoffWindowSize })
+      .then((created) => {
+        handoff.windowId = created.id;
+        // The tab closed while the window was opening.
+        if (!openHandoffs.has(questionId)) return closeWindow(created.id);
+      })
+      .catch((error) => {
+        openHandoffs.delete(questionId);
+        fail(error);
+      });
+  });
+};
+
+globalThis.patchromeCloseHandoffWindow = async ({ questionId }) => settleHandoff(questionId, "declined");
+
+async function settleHandoff(questionId, answer) {
+  const handoff = openHandoffs.get(questionId);
+  if (handoff === undefined) return;
+  openHandoffs.delete(questionId);
+  handoff.answer(answer);
+  if (handoff.windowId !== undefined) await closeWindow(handoff.windowId);
+}
+
+async function closeWindow(windowId) {
+  await chrome.windows.remove(windowId).catch(() => {});
+}
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.kind === "handoffAnswer") void settleHandoff(message.questionId, message.answer);
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  for (const [questionId, handoff] of openHandoffs)
+    if (handoff.windowId === windowId) void settleHandoff(questionId, "declined");
+});
+
 // Tab events wake the worker if Chrome ever suspends it.
 chrome.tabs.onCreated.addListener(() => {});

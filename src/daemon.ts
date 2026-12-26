@@ -10,13 +10,14 @@ import { pointerLookFrom, pointerLooks } from "./pointer-mark.ts";
 import { settleWithin } from "./deadline.ts";
 import { detectHostPlatform } from "./host-platform.ts";
 import { hostPromptsFor } from "./host-prompts.ts";
-import { restoreSession, runCommand, type CommandContext } from "./commands.ts";
+import { restoreSession, runCommand, type CommandCall, type CommandContext } from "./commands.ts";
 import { chromeHostFor, PatchrightEngine, type BrowserEngine } from "./engine.ts";
 import { PersonalChromeEngine } from "./personal-chrome-engine.ts";
 import { chromeLaunchError, listDisplays, resolveDisplay } from "./display.ts";
 import { PopupFocusReturn } from "./focus.ts";
 import { PageDiagnostics } from "./diagnostics.ts";
 import { SessionEvents } from "./events.ts";
+import { Handoffs } from "./handoffs.ts";
 import { NetworkLog } from "./network.ts";
 import { appendHistoryStep, historyFileName, isReplayable, replayStep } from "./history.ts";
 import {
@@ -148,8 +149,17 @@ export async function runDaemon(
     log,
   });
   const events = new SessionEvents();
-  const network = new NetworkLog((entry) =>
-    events.publish(entry.session, { kind: "response", tabId: entry.tabId, entry, atMs: Date.now() }),
+  const handoffs = new Handoffs({
+    log,
+    onSettled: (session) => {
+      // The idle clocks start over once the person is done, as they do after a command.
+      lastCommandAtMs.set(session, Date.now());
+      resetIdleTimer();
+    },
+  });
+  const network = new NetworkLog(
+    (entry) => events.publish(entry.session, { kind: "response", tabId: entry.tabId, entry, atMs: Date.now() }),
+    (session) => handoffs.isWaiting(session),
   );
   const routes = new RouteTable();
   const diagnostics = new PageDiagnostics((tab, pageError) =>
@@ -184,12 +194,14 @@ export async function runDaemon(
       network.record(tab);
       routes.track(tab);
       tab.page.on("framenavigated", (frame) => {
-        if (frame === tab.page.mainFrame())
+        // An address the person lands on can carry a code too.
+        if (frame === tab.page.mainFrame() && !handoffs.isWaiting(tab.session))
           events.publish(tab.session, { kind: "navigation", tabId: tab.id, url: frame.url(), atMs: Date.now() });
       });
-      tab.page.on("load", () =>
-        events.publish(tab.session, { kind: "load", tabId: tab.id, url: tab.page.url(), atMs: Date.now() }),
-      );
+      tab.page.on("load", () => {
+        if (handoffs.isWaiting(tab.session)) return;
+        events.publish(tab.session, { kind: "load", tabId: tab.id, url: tab.page.url(), atMs: Date.now() });
+      });
       void regroupTabs(tab.session);
       switch (mode) {
         case "stealth":
@@ -306,6 +318,7 @@ export async function runDaemon(
           tabs.length > 0 &&
           registry.browserContextOf(session) === undefined &&
           ctx.trace.owner !== session &&
+          !handoffs.isWaiting(session) &&
           !awaitingRestore.has(session);
         if (!isParkable) return;
         const saved = registry.savedSessions().find((candidate) => candidate.name === session);
@@ -330,14 +343,15 @@ export async function runDaemon(
     for (const session of registry.sessionNames()) {
       // A queued command means the session is in use right now.
       const isIdle = Date.now() - (lastCommandAtMs.get(session) ?? ctx.startedAtMs) >= sessionIdleMs;
-      if (isIdle && !sessionQueues.has(session) && !streamingSessions.has(session)) void parkIfIdle(session);
+      const isInUse = sessionQueues.has(session) || streamingSessions.has(session) || handoffs.isWaiting(session);
+      if (isIdle && !isInUse) void parkIfIdle(session);
     }
   };
 
   const resetIdleTimer = () => {
     clearTimeout(idleTimer);
     // A request can arrive while startup is still awaiting after listen, before startup arms the timer.
-    if (inFlightRequests > 0) return;
+    if (inFlightRequests > 0 || handoffs.isAnyWaiting()) return;
     idleTimer = setTimeout(() => void shutdown(`idle for ${idleMs} ms`), idleMs);
   };
 
@@ -370,6 +384,8 @@ export async function runDaemon(
       awaitingRestore.delete(name);
       scheduleSessionsSave();
     },
+    handoffs,
+    inSessionQueue,
     copyGuard: new CopyGuard({
       prompts: options.prompts ?? hostPromptsFor(detectHostPlatform(), log, approvalBundlesDirFrom(env)),
       auditLogPath: auditLogPathFrom(env),
@@ -510,7 +526,9 @@ export async function runDaemon(
   }
 
   // Returns a note for the agent when the tabs come back from parking, since each page has reloaded.
-  async function restoreIfSaved(request: DaemonRequest): Promise<string | undefined> {
+  async function restoreIfSaved(
+    request: Pick<DaemonRequest, "session" | "command" | "args" | "timeoutMs">,
+  ): Promise<string | undefined> {
     const saved = awaitingRestore.get(request.session);
     if (saved === undefined) return undefined;
     if (request.command === "daemon-status" || request.command === "daemon-stop") return undefined;
@@ -572,6 +590,7 @@ export async function runDaemon(
       try {
         // Status answers during a slow launch too, so a client never takes a starting daemon for a stuck one.
         if (request.command !== "daemon-status") await launched;
+        handoffs.requireFree(request.session, request.command);
         const { lines, fields } = await runCommand(ctx, call);
         return send(socket, { id: request.id, ok: true, data: { lines, fields } });
       } catch (err) {
@@ -586,48 +605,70 @@ export async function runDaemon(
       }
     }
 
-    // Commands from one session run in order; different sessions run concurrently.
+    try {
+      handoffs.requireFree(request.session, request.command);
+      const ran = await runInTurn(request, call);
+      const { lines, fields, notices } = withOpenedTabs(ran, registry.takeUnreportedTabs(request.session));
+      send(socket, { id: request.id, ok: true, data: { lines, fields, notices } });
+    } catch (err) {
+      const error = toCommandError(err);
+      log(`${request.session} ${request.command} failed: ${error.code} ${error.message}`);
+      send(socket, { id: request.id, ok: false, error: error.toBody() });
+    }
+  }
+
+  async function runInTurn(request: DaemonRequest, call: CommandCall): Promise<CommandData> {
+    // A handoff waits for a person, so it takes a turn in the queue only for its own steps on the tab.
+    if (request.command === "handoff") {
+      const answer = await runCommand(ctx, call);
+      await recordHistory(request, answer);
+      return answer;
+    }
+    const { value, reopenedNote } = await inSessionQueue(request, async () => {
+      const answer = await runCommand(ctx, call);
+      await recordHistory(request, answer);
+      return answer;
+    });
+    return reopenedNote === undefined ? value : { ...value, lines: [reopenedNote, ...value.lines] };
+  }
+
+  // Commands from one session run in order; different sessions run concurrently.
+  function inSessionQueue<T>(
+    request: Pick<DaemonRequest, "session" | "command" | "args" | "timeoutMs">,
+    work: () => Promise<T>,
+  ): Promise<{ value: T; reopenedNote: string | undefined }> {
     const previous = sessionQueues.get(request.session) ?? Promise.resolve();
-    const current = previous.then(async (): Promise<DaemonResponse> => {
-      try {
-        await launched;
-        const deadlineMs = request.timeoutMs + approvalAllowanceMs(request.command) + commandGraceMs;
-        const { ran, reopenedNote } = await settleWithin(
-          (async () => {
-            const noteOnReopening = await restoreIfSaved(request);
-            const answer = await runCommand(ctx, call);
-            await recordHistory(request, answer);
-            lastCommandAtMs.set(request.session, Date.now());
-            return { ran: answer, reopenedNote: noteOnReopening };
-          })(),
-          deadlineMs,
-          () => {
-            log(
-              `${request.session} ${request.command} still running after ${deadlineMs} ms; the session's next command runs`,
-            );
-            return new CommandError(
-              "timeout",
-              `${request.command} did not finish within ${deadlineMs} ms`,
-              "Chrome may still finish it; run `patchrome snapshot` to see the tab",
-            );
-          },
-        );
-        // Taken here and not in the work above: a command that outlives its deadline has no reply to name them in.
-        const { lines, fields, notices } = withOpenedTabs(ran, registry.takeUnreportedTabs(request.session));
-        const notedLines = reopenedNote === undefined ? lines : [reopenedNote, ...lines];
-        return { id: request.id, ok: true, data: { lines: notedLines, fields, notices } };
-      } catch (err) {
-        const error = toCommandError(err);
-        log(`${request.session} ${request.command} failed: ${error.code} ${error.message}`);
-        return { id: request.id, ok: false, error: error.toBody() };
-      }
+    const current = previous.then(async () => {
+      await launched;
+      // A command queued behind the start of a handoff arrives here after the person got the tab.
+      handoffs.requireFree(request.session, request.command);
+      const deadlineMs = request.timeoutMs + approvalAllowanceMs(request.command) + commandGraceMs;
+      return settleWithin(
+        (async () => {
+          const reopenedNote = await restoreIfSaved(request);
+          const value = await work();
+          lastCommandAtMs.set(request.session, Date.now());
+          return { value, reopenedNote };
+        })(),
+        deadlineMs,
+        () => {
+          log(
+            `${request.session} ${request.command} still running after ${deadlineMs} ms; the session's next command runs`,
+          );
+          return new CommandError(
+            "timeout",
+            `${request.command} did not finish within ${deadlineMs} ms`,
+            "Chrome may still finish it; run `patchrome snapshot` to see the tab",
+          );
+        },
+      );
     });
     const settled = current.catch(() => {});
     sessionQueues.set(request.session, settled);
     void settled.then(() => {
       if (sessionQueues.get(request.session) === settled) sessionQueues.delete(request.session);
     });
-    send(socket, await current);
+    return current;
   }
 }
 

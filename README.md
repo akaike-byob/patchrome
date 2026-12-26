@@ -227,6 +227,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
+| `handoff <reason>` | raise the tab and ask you, in a small window, to do one step in it |
 | `text [<element>] [--inline\|--out <file>]` | visible text; over 2 KB goes to a file |
 | `screenshot [--full] [<element>] [--out <file>\|<file>]` | PNG to a file |
 | `eval <js> [--main-world] [--inline\|--out <file>]` | run JS, print JSON |
@@ -315,6 +316,8 @@ closed set:
 | `copy_denied` | the person did not approve a login copy | approve the prompt, or run the command yourself |
 | `upload_denied` | the person did not approve an upload from outside the working folder, or a file changed after it was checked | approve the prompt, or upload the file yourself |
 | `adopt_denied` | the person denied `adopt`, or the site is on the blocked list | ask the person, or have them click Share this tab |
+| `handoff_pending` | the person has your tab, or answered and nobody has read it yet | run the same `handoff` again |
+| `handoff_declined` | the person clicked Can't do this or closed the window | tell the person what the page needs |
 | `no_display` | Linux, and the shell has no X or Wayland display | `DISPLAY=:20 patchrome session`, with a display from the hint |
 | `setup_required` | this machine needs a change before patchrome can run Chrome, such as WSL in NAT networking mode | follow the hint |
 | `proxy_auth_failed` | a proxy refused its stored password, or asked for one and none is stored | fix the password with `proxy add` |
@@ -359,6 +362,34 @@ On a page that styles its root's `::before` or `::after` itself, or transforms i
 
 `--hold primary` holds Command on a Mac and Control on Windows and Linux, so one script selects several
 things on each.
+
+### Handing a step to you
+
+Some steps are yours: a 2FA code, a consent screen, a payment check. The agent runs `handoff` with the reason:
+
+```bash
+patchrome handoff "Type the 2FA code from your phone"
+# handoff: done after 48 s
+# url: https://bank.example/accounts
+# title: Accounts
+```
+
+The tab comes forward, and a small Chrome window shows the site, the reason, the session's name and two buttons:
+Done, and Can't do this. It opens beside the tab's window when the screen has room, and its Show tab button brings
+the tab back to the front. Nothing is added to the page. Closing the window counts as Can't do this, which the agent
+gets as `handoff_declined`. If the tab closes, the window closes too and the agent gets `tab_gone`.
+
+- The command waits 10 minutes, or `--timeout-ms`. The window outlives it: when the agent's shell ends or the time
+  passes, the next `handoff` of the session joins the same window, or returns at once with the answer you gave.
+  An answer is handed out once.
+- Until the agent has read the answer, its commands that touch a tab fail with `handoff_pending`. Other sessions
+  carry on.
+- While you act, the session's network log, HAR recording and `watch` keep nothing: a request can carry the code.
+  In a debug profile, the console and a running trace still record.
+- A waiting session is not parked after 15 idle minutes, and the daemon does not exit for idleness. A daemon
+  restart ends the wait; the next `handoff` opens a new window.
+- The bundled extension opens the window. In a personal profile the patchrome extension does; one from before
+  0.5.0 gives `setup_required`, and `patchrome extension update` fixes it.
 
 ### Waiting for a page
 
@@ -706,7 +737,7 @@ its default profile.
 patchrome extension install      # copies the extension and its bridge to ~/.patchrome, opens chrome://extensions
 # there: Developer mode -> Load unpacked -> ~/.patchrome/extension (the path is on the clipboard: Cmd+Shift+G, paste;
 # on Windows paste it into the file dialog's Folder box)
-patchrome extension status       # connected: Chrome runs extension 0.4.0
+patchrome extension status       # connected: Chrome runs extension 0.5.0
 
 patchrome --profile personal open https://github.com/notifications
 patchrome --profile personal snapshot

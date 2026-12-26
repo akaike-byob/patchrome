@@ -26,7 +26,7 @@ before handing the script over:
 - a repeated role and name got `--nth` from its position on the recorded page
 - a ref inside an iframe needs `--frame <iframe-css>`
 - text typed into a password field became `$PATCHROME_SECRET` (sh) or `<secret>` (jsonl)
-- tab ids and `login`, `challenge --handoff`, `state import` steps need a person or may differ
+- tab ids and `login`, `handoff`, `challenge --handoff`, `state import` steps need a person or may differ
 
 Run the export once in a fresh session (`PATCHROME_SESSION=try-1 sh scrape.sh`) before calling it done.
 The script runs each step through `npx -y patchrome@latest`; `PATCHROME_CLI=patchrome` makes it use

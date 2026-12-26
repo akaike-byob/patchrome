@@ -52,6 +52,7 @@ _patchrome() {
     'type:type text into the focused element'
     'dialog:accept or dismiss an alert, confirm or prompt'
     'challenge:detect a CAPTCHA, or hand it to a person'
+    'handoff:ask a person to do one step in the tab, and wait for the answer'
     'network:list, get or record requests'
     'route:block or mock requests'
     'login:sign in by hand in a visible tab'

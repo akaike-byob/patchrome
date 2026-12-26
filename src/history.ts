@@ -76,6 +76,8 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "state-load":
     case "state-import":
       return true;
+    case "handoff":
+      return true;
     case "challenge":
       return args.handoff === true;
     // An export carries a login to another machine once; a replayed flow has no use for it.
@@ -199,6 +201,9 @@ export function replayStep(
       break;
     case "challenge":
       notes.push("waits for a person to solve a CAPTCHA");
+      break;
+    case "handoff":
+      notes.push("waits for a person to act in the tab");
       break;
     case "state-import":
     case "state-load":

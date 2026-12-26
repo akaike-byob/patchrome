@@ -24,6 +24,7 @@ import {
 import type { CopyGuard } from "./copy-guard.ts";
 import { consoleLine, isAtLeast, parseConsoleLevel, type PageDiagnostics } from "./diagnostics.ts";
 import type { BrowserEngine } from "./engine.ts";
+import { longestHandoffReason, type Handoffs, type HandoffOutcome } from "./handoffs.ts";
 import { freeFilePath, safeFileName, shownSourceUrl } from "./downloads.ts";
 import { extractRowsInPage, parseExtractSchema } from "./extract.ts";
 import { isNamePattern, nameGlobMatches, urlGlobMatches } from "./glob.ts";
@@ -140,6 +141,13 @@ export interface CommandContext {
   // Sessions saved before a daemon restart that no command has reopened yet.
   savedSessionNames: () => string[];
   forgetSavedSession: (session: string) => void;
+  handoffs: Handoffs;
+  // Runs work in the call's turn among its session's commands, after the session's saved tabs have reopened. For a
+  // command that itself runs outside the queue. reopenedNote says that parked tabs were reloaded for it.
+  inSessionQueue: <T>(
+    call: Pick<CommandCall, "session" | "command" | "args" | "timeoutMs">,
+    work: () => Promise<T>,
+  ) => Promise<{ value: T; reopenedNote: string | undefined }>;
   copyGuard: CopyGuard;
   proxy: ProxyRouting;
   // Certificates Node trusts for `proxy test` in place of the system's; set only by tests in the daemon's process.
@@ -530,6 +538,8 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
         fields: { tab: tab.id, state: report.state, widgets: report.widgets },
       };
     }
+    case "handoff":
+      return handOff(ctx, call);
     case "press": {
       const tab = ctx.registry.currentTab(session);
       const key = requiredString(args, "key");
@@ -1267,6 +1277,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     case "session": {
       const tabs = ctx.registry.tabsOf(session);
       const label = ctx.registry.labelOf(session);
+      const handoff = ctx.handoffs.describe(session);
       await ctx.regroupTabs(session);
       const openPages = ctx.registry.openTabsOf(session).map((tab) => tab.page);
       const tabGroups =
@@ -1277,10 +1288,15 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
         lines: [
           `session: ${session}`,
           ...(label === undefined ? [] : [`label: ${label}`]),
+          ...(handoff === undefined
+            ? []
+            : [
+                `handoff: ${handoff.tabId} ${handoff.isAnswered ? "answered" : "waits for a person"}: ${handoff.reason}`,
+              ]),
           ...tabGroups.map((group) => `tab group: ${group.title} (${group.color}, ${group.tabCount} tabs)`),
           ...tabs.map((tab) => `${tab.isCurrent ? "*" : " "} ${tab.id} ${tab.url}`),
         ],
-        fields: { session, label, tabGroups, tabs },
+        fields: { session, label, handoff, tabGroups, tabs },
       };
     }
     case "sessions": {
@@ -1632,6 +1648,80 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
   }
 }
 
+function siteOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).host : "";
+}
+
+// Hands the tab to a person and waits for their answer. The wait holds no place in the session's queue, so
+// `session` and `tabs` still answer, and it stays when this call ends or times out: the next one joins it.
+async function handOff(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
+  const { session, timeoutMs } = call;
+  const reason = handoffReason(call.args);
+  if (!ctx.handoffs.has(session)) {
+    await ctx.inSessionQueue(call, async () => {
+      // A second call may have waited in the queue behind the one that opened the window.
+      if (ctx.handoffs.has(session)) return;
+      const tab = ctx.registry.currentTabEvenWithDialog(session);
+      await ctx.handoffs.start(tab, reason, () =>
+        ctx.engine.askForHandoff(tab.page, { session, reason, site: siteOf(tab.page.url()) }),
+      );
+    });
+  }
+  const outcome = await ctx.handoffs.outcomeFor(session, { timeoutMs, callerGone: call.disconnected });
+  return reportHandoff(ctx, call, outcome);
+}
+
+async function reportHandoff(ctx: CommandContext, call: CommandCall, outcome: HandoffOutcome): Promise<CommandData> {
+  switch (outcome.kind) {
+    case "answered": {
+      if (outcome.answer === "declined")
+        throw new CommandError(
+          "handoff_declined",
+          "the person did not do what the handoff asked for: they clicked Can't do this or closed its window",
+          "tell the user what the page needs, and do not ask again before they say so",
+        );
+      const { value, reopenedNote } = await ctx.inSessionQueue(call, async () => {
+        const tab = ctx.registry.ownedTab(call.session, outcome.tabId);
+        return describeTab(tab, `handoff: done after ${Math.round(outcome.waitedMs / 1000)} s`);
+      });
+      return {
+        lines: reopenedNote === undefined ? value.lines : [reopenedNote, ...value.lines],
+        fields: { ...value.fields, waitedMs: outcome.waitedMs },
+      };
+    }
+    case "tab_closed":
+      throw closedDuringHandoff(outcome.tabId);
+    case "expired":
+      throw new CommandError(
+        "timeout",
+        `the person has not answered within ${call.timeoutMs} ms`,
+        "the window stays open: run `patchrome handoff` with the same reason again to keep waiting",
+      );
+    case "failed": {
+      const error = translateError(outcome.error, "bad_args");
+      throw error.code === "tab_gone" ? closedDuringHandoff(outcome.tabId) : error;
+    }
+    case "caller_gone":
+      throw new CommandError("timeout", "the caller ended before the person answered");
+  }
+}
+
+function closedDuringHandoff(tabId: string): CommandError {
+  return new CommandError("tab_gone", `${tabId} closed while it waited for the person`, "run `patchrome open <url>`");
+}
+
+function handoffReason(args: CommandArgs): string {
+  const reason = requiredString(args, "reason").replace(/\s+/g, " ").trim();
+  if (reason === "") throw new CommandError("bad_args", "handoff needs a reason the person can act on");
+  if (reason.length > longestHandoffReason)
+    throw new CommandError(
+      "bad_args",
+      `the handoff reason has ${reason.length} characters, at most ${longestHandoffReason} fit`,
+      "say in a line or two what the person should do in the tab",
+    );
+  return reason;
+}
+
 function rulesVia(rules: ProxyRule[], via: string): ProxyRule[] {
   return rulesInMatchOrder(rules).filter((rule) => rule.via === via);
 }
@@ -1704,6 +1794,7 @@ async function closeSession(ctx: CommandContext, session: string): Promise<numbe
   await Promise.all(tabs.map((tab) => ctx.engine.closePage(tab.page).catch(() => {})));
   if (browserContextId !== undefined) await ctx.engine.disposeIsolatedContext(browserContextId).catch(() => {});
   ctx.registry.forget(session);
+  ctx.handoffs.forget(session);
   ctx.network.forget(session);
   ctx.diagnostics.forget(session);
   await ctx.routes.forget(session);

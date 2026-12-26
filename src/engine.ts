@@ -20,6 +20,7 @@ import { CommandError } from "./protocol.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import { readOriginStorageInPage, type OriginStorage } from "./origin-storage.ts";
 import type { PersonTab, PersonTabScope } from "./cdp-relay.ts";
+import type { HandoffAnswer, HandoffRequest, HandoffWindow } from "./handoffs.ts";
 import type { ProfileMode } from "./profile-mode.ts";
 import type { ProxyRulesForChrome } from "./proxy-rules.ts";
 import type { TabGroupColor, TabGroupSummary } from "./tab-groups.ts";
@@ -75,6 +76,8 @@ export interface BrowserEngine {
   listPersonTabs(scope: PersonTabScope): Promise<PersonTab[]>;
   // approvalWaitMs is how long the person has to answer Chrome's question before the adopt is denied.
   adoptPersonTab(chromeTabId: number, session: string, approvalWaitMs: number): Promise<Page>;
+  // Opens a small window, apart from the page, that shows a person the reason and takes their answer.
+  askForHandoff(page: Page, request: HandoffRequest): HandoffWindow;
   cookies(urls: string[] | undefined, browserContextId?: string): Promise<Cookie[]>;
   addCookies(cookies: Cookie[], browserContextId?: string): Promise<void>;
   createIsolatedContext(): Promise<string>;
@@ -273,13 +276,7 @@ export class PatchrightEngine implements BrowserEngine {
   async closePage(page: Page): Promise<void> {
     this.#closingPages.add(page);
     try {
-      // Parallel closes all see the others still open, so only the last one to start opens the blank tab.
-      const isLastPage = this.#requireContext()
-        .pages()
-        .every((open) => this.#closingPages.has(open));
-      if (this.#chromeQuitsWithLastWindow && isLastPage && this.#blankPage === undefined) {
-        this.#blankPage = await this.#openTarget(true, undefined);
-      }
+      await this.#keepOneTabOpen();
       // A tab of an isolated session has no group, and Chrome hides it from the extension.
       await this.#ungroup(
         (worker, targetIds) =>
@@ -294,6 +291,31 @@ export class PatchrightEngine implements BrowserEngine {
     } finally {
       this.#closingPages.delete(page);
     }
+  }
+
+  // The extension owns the window, so no session ever adopts it: a session adopts only pages it opened and
+  // popups of its tabs. An isolated session's window opens in the main context, which is where extensions live.
+  askForHandoff(page: Page, request: HandoffRequest): HandoffWindow {
+    const questionId = randomUUID();
+    const worker = this.#extensionWorker(this.#tabGroupsExtensionId);
+    return {
+      answer: Promise.all([worker, this.#targetIdOf(page)]).then(([ready, targetId]) =>
+        evaluateInWorker(
+          ready,
+          (question) => (globalThis as unknown as TabGroupsWorker).patchromeAskForHandoff(question),
+          { questionId, targetId, ...request },
+        ),
+      ),
+      close: async () => {
+        // When the person closed the last tab by hand, the request window is what keeps Chrome open.
+        await this.#keepOneTabOpen();
+        await evaluateInWorker(
+          await worker,
+          (question) => (globalThis as unknown as TabGroupsWorker).patchromeCloseHandoffWindow(question),
+          { questionId },
+        );
+      },
+    };
   }
 
   async listPersonTabs(): Promise<PersonTab[]> {
@@ -545,6 +567,24 @@ export class PatchrightEngine implements BrowserEngine {
     return pagePromise;
   }
 
+  // Parallel closes all see the others still open, so only the last one to start opens the blank tab. A request
+  // window does not count as a tab: it closes by itself, and Chrome would quit with it.
+  async #keepOneTabOpen(): Promise<void> {
+    const isLastPage = this.#requireContext()
+      .pages()
+      .every((open) => this.#closingPages.has(open) || this.#isRequestWindow(open));
+    if (this.#chromeQuitsWithLastWindow && isLastPage && this.#blankPage === undefined) {
+      this.#blankPage = await this.#openTarget(true, undefined);
+    }
+  }
+
+  #isRequestWindow(page: Page): boolean {
+    return (
+      this.#tabGroupsExtensionId !== undefined &&
+      page.url().startsWith(`chrome-extension://${this.#tabGroupsExtensionId}/`)
+    );
+  }
+
   // The blank tab closes only once the new tab is up, so Chrome never has zero windows in between.
   async #closeBlankPageAfter(opening: Promise<Page>): Promise<Page> {
     const page = await opening;
@@ -620,6 +660,8 @@ interface TabGroupsWorker {
   patchromeDescribeTabGroups(request: { targetIds: string[] }): Promise<TabGroupSummary[]>;
   patchromeUngroupTabs(request: { targetIds: string[] }): Promise<void>;
   patchromeUngroupEveryTab(): Promise<void>;
+  patchromeAskForHandoff(question: { questionId: string; targetId: string } & HandoffRequest): Promise<HandoffAnswer>;
+  patchromeCloseHandoffWindow(question: { questionId: string }): Promise<void>;
 }
 
 interface ProxyRulesWorker {

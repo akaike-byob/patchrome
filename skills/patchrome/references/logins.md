@@ -29,6 +29,12 @@ A visible tab for a person. Tell the user a Chrome window is waiting, and pass `
 the site reaches after sign-in. Without `--until` it returns when the user closes the tab. It waits
 up to 10 minutes.
 
+## A step only the user can do
+
+A 2FA code or a consent screen in the middle of your flow: tell the user, then run
+`patchrome handoff "Type the code from your authenticator app"`. It raises your tab, asks in a small window, and
+returns when the user clicks Done. Then `snapshot` to see where the page is. Never ask the user for the code itself.
+
 ## `state export`
 
 ```bash

@@ -18,7 +18,7 @@
 ## Global flags and output
 
 Global flags go before the command: `--json` (one object, `{ok, data}` or `{ok: false, error}`),
-`--timeout-ms <n>` (default 30000; `login`, `watch`, `challenge --handoff` and `console --follow`
+`--timeout-ms <n>` (default 30000; `login`, `watch`, `handoff`, `challenge --handoff` and `console --follow`
 default to 10 min), `--session <name>`, `--profile <name>` (default `stealth`).
 
 Plain output is a few lines. A value over 2 KB goes to a file in the session folder and stdout carries
@@ -27,6 +27,9 @@ the path. `--inline` always prints the value; `--out <file>` always writes that 
 When a page opened a tab since your last reply, stderr carries `opened: t4 <url>` and the hint
 `patchrome switch t4`, so stdout holds the value alone; `--json` adds `opened: [{id, url}]` instead. Your current tab stays the same. A tab that opens
 late appears in the next reply. Errors do not list tabs; the next reply that succeeds does.
+
+A `timeout` that says a command `did not finish` means the call hung: do not repeat it unchanged. The first call on
+a new release replaces the older daemon, and every session's tabs reopen on its next command.
 
 ## Elements: refs and locators
 
@@ -83,6 +86,15 @@ first, `--frame <iframe-css>` looks inside that iframe.
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
 | `challenge [--handoff]` | CAPTCHA state (`none`, `pending`, `solved`); `--handoff` raises the tab for the user |
+| `handoff <reason>` | raise the tab and ask the user, in a small window apart from the page, to do one step in it: `handoff "Type the 2FA code from your phone"`. Prints `handoff: done after 48 s` |
+
+`handoff` waits up to 10 minutes. Its window stays open when the command times out or your shell ends it: run it
+again with the same reason to keep waiting, or to read an answer the user gave meanwhile. Until the answer is
+read, every command that touches a tab of your session fails with `handoff_pending`; `session`, `sessions`,
+`tabs`, `network list`, `daemon status` and `session close` work, and so do other sessions. `handoff_declined`
+means the user clicked Can't do this or closed the window: tell them what the page needs. From the start of the wait
+to the user's answer, your network log, a running HAR and `watch` hold no request and no navigation of your
+tabs, because one can carry the code. In a debug profile the console, `errors` and a running trace still record.
 
 The pointer belongs to the tab: it never moves the user's cursor and works in a background tab. The user
 sees it as a small glowing dart with a ring on each press; `screenshot` leaves it out. It travels

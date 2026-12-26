@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>patchrome needs you</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --page: light-dark(#ffffff, #1f2126);
+        --text: light-dark(#1b1d22, #eceef2);
+        --muted: light-dark(#5d6370, #a3a9b6);
+        --line: light-dark(#d5d9e1, #434853);
+        --hover: light-dark(#f1f3f7, #2b2e36);
+        --accent: light-dark(#2a5bd7, #3f6fe6);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 18px 20px 20px;
+        font:
+          13px/1.45 system-ui,
+          sans-serif;
+        background: var(--page);
+        color: var(--text);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 28px;
+      }
+      header svg {
+        flex: none;
+        width: 20px;
+        height: 20px;
+      }
+      #site {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--muted);
+      }
+      h1 {
+        max-height: 260px;
+        margin: 14px 0 6px;
+        overflow-y: auto;
+        font-size: 18px;
+        font-weight: 600;
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+        text-wrap: pretty;
+      }
+      p {
+        margin: 0;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 18px;
+      }
+      button {
+        padding: 8px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:hover {
+        background: var(--hover);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #ffffff;
+      }
+      button.primary:hover {
+        filter: brightness(1.1);
+      }
+      #show-tab {
+        flex: none;
+        padding: 4px 10px;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg viewBox="0 0 128 128" aria-hidden="true">
+        <rect x="6" y="6" width="116" height="116" rx="28" fill="#3b6cf0" />
+        <path d="M40 34l54 22-22 8-8 22z" fill="#fff" stroke="#fff" stroke-width="6" stroke-linejoin="round" />
+      </svg>
+      <span id="site"></span>
+      <button id="show-tab" hidden>Show tab</button>
+    </header>
+    <h1 id="reason"></h1>
+    <p>Do this in the tab, then press Done. Session <span id="session"></span> is waiting for you.</p>
+    <div class="actions">
+      <button data-answer="declined">Can't do this</button>
+      <button class="primary" data-answer="done">Done</button>
+    </div>
+    <script type="module" src="handoff.js"></script>
+  </body>
+</html>
