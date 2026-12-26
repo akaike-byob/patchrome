@@ -542,6 +542,7 @@ await browser.click({ role: "button", name: "Show all" });
 console.log(await browser.extract({ rows: ".product", fields: { name: "h2", price: ".price" } }));
 ```
 
+In PowerShell write the `--` in quotes, `patchrome run prices.ts '--' laptops`, since it drops a bare one.
 `run -` reads the script from stdin. The working folder is yours. Node strips the types without checking them.
 A command that fails and is not caught prints as the CLI prints it, with the same exit code. A script runs as
 you, with everything Node can do: read one from somebody else before you run it.

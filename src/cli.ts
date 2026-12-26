@@ -845,7 +845,9 @@ export function parseCli(
         throw new CommandError(
           "bad_args",
           `run takes one script, got ${wordCount - 1} words`,
-          "script arguments follow --: patchrome run script.ts -- first second",
+          process.platform === "win32"
+            ? "script arguments follow --, which PowerShell passes on only in quotes: patchrome run script.ts '--' first second"
+            : "script arguments follow --: patchrome run script.ts -- first second",
         );
       const file = need(0, "file.ts|file.js|-");
       return {

@@ -46,7 +46,7 @@ Runs a TypeScript or JavaScript file with `browser` connected to your session. T
 install. `run -` reads the script from stdin. Use it for several steps you already know.
 
 ```bash
-patchrome run prices.ts -- laptops 20          # process.argv.slice(2) is ["laptops", "20"]
+patchrome run prices.ts -- laptops 20          # process.argv.slice(2) is ["laptops", "20"]; PowerShell needs '--'
 patchrome run - <<'EOF'
 await browser.open("https://shop.example/login");
 await browser.fill({ label: "Email" }, "ada@example.com");
