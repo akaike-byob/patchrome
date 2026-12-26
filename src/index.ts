@@ -68,7 +68,12 @@ export interface NavigationOptions extends CommandOptions {
   wait?: LoadState;
 }
 
-export interface GestureOptions extends CommandOptions {
+// A label beside the pointer that tells the person watching what the action is for, 60 characters at most.
+export interface NoteOptions {
+  note?: string;
+}
+
+export interface GestureOptions extends CommandOptions, NoteOptions {
   button?: MouseButton;
   hold?: HeldKey[];
 }
@@ -164,8 +169,8 @@ export class Patchrome {
     );
   }
 
-  async hover(element: PageElement, options: CommandOptions = {}): Promise<TabState> {
-    return this.#ask(replySchemas.tabState, "hover", elementFlags(element), [], options);
+  async hover(element: PageElement, options: CommandOptions & NoteOptions = {}): Promise<TabState> {
+    return this.#ask(replySchemas.tabState, "hover", [...elementFlags(element), ...gestureFlags(options)], [], options);
   }
 
   // Ends at another ref, or at a point in viewport CSS pixels.
@@ -187,7 +192,7 @@ export class Patchrome {
   // Turns the wheel over the element, or where the pointer is.
   async scroll(
     direction: ScrollDirection,
-    options: CommandOptions & { distancePx?: number; element?: PageElement; hold?: HeldKey[] } = {},
+    options: CommandOptions & NoteOptions & { distancePx?: number; element?: PageElement; hold?: HeldKey[] } = {},
   ): Promise<TabState> {
     return this.#ask(
       replySchemas.tabState,
@@ -341,8 +346,8 @@ function flag(name: string, value: string | undefined): string[] {
   return value === undefined ? [] : [`--${name}=${value}`];
 }
 
-function gestureFlags({ button, hold }: Pick<GestureOptions, "button" | "hold">): string[] {
-  return [...flag("button", button), ...flag("hold", hold?.join(","))];
+function gestureFlags({ button, hold, note }: Pick<GestureOptions, "button" | "hold" | "note">): string[] {
+  return [...flag("button", button), ...flag("hold", hold?.join(",")), ...flag("note", note)];
 }
 
 function optionalElement(element: PageElement | undefined): string[] {

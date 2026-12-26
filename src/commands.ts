@@ -80,6 +80,7 @@ import {
   clickPoint,
   describePoint,
   dragBetween,
+  fadePointerNote,
   gesturesSettled,
   hoverPoint,
   keyName,
@@ -89,11 +90,13 @@ import {
   parseDragDestination,
   parseHeldKeys,
   parseMouseButton,
+  parsePointerNote,
   parseScrollDirection,
   pointerPosition,
   pressHoldMs,
   shortestDragPx,
   showClick,
+  showPointerNote,
   wheelBy,
   type ViewportPoint,
 } from "./pointer.ts";
@@ -170,6 +173,18 @@ const adoptAnswerMarginMs = 2000;
 const crowdedSessionTabCount = 6;
 
 export async function runCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
+  if (call.args.note === undefined) return answerCommand(ctx, call);
+  // Read before anything moves, so a note that is refused leaves the page alone.
+  parsePointerNote(call.args.note);
+  const { page } = ctx.registry.currentTab(call.session);
+  try {
+    return await answerCommand(ctx, call);
+  } finally {
+    fadePointerNote(page);
+  }
+}
+
+async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<CommandData> {
   const { session, args, timeoutMs } = call;
   requireAvailableInMode(ctx, call.command, args);
   switch (call.command) {
@@ -324,7 +339,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const button = parseMouseButton(args.button);
       const held = parseHeldKeys(args.hold);
       const clickCount = args.double === true ? 2 : 1;
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       if (target.kind === "point") {
         const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
         await actOnTab(tab, () => clickPoint(tab.page, aim.point, { button, heldKeys: held, clickCount }));
@@ -337,7 +352,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     case "hover": {
       const tab = ctx.registry.currentTab(session);
       const target = parseTarget(args, { allowsPoint: true });
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       const aim = await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
       await actOnTab(tab, () => hoverPoint(tab.page, aim.point, aim.widthPx));
       return {
@@ -351,7 +366,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const button = parseMouseButton(args.button);
       const held = parseHeldKeys(args.hold);
       const destination = parseDragDestination(requiredString(args, "to"));
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       await aimAt(tab, target, timeoutMs, { scrollsIntoView: true });
       const to = (await aimAt(tab, destination, timeoutMs, { scrollsIntoView: true })).point;
       // Bringing the destination into view can scroll the source away, so the source is aimed at again
@@ -376,7 +391,7 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       const distancePx = parseScrollDistancePx(args.distancePx);
       const isAimed = targetFlagNames.some((name) => args[name] !== undefined && args[name] !== false);
       const target = isAimed ? parseTarget(args, { allowsPoint: true }) : undefined;
-      await startPointerMark(ctx, tab);
+      await startPointerMark(ctx, tab, args);
       // The wheel scrolls whatever lies under the pointer, so a tab that has none yet gets one mid-page.
       const aim =
         target !== undefined
@@ -2264,12 +2279,13 @@ function parseScrollDistancePx(raw: CommandArgs[string]): number {
 
 // Draws the pointer for the person watching. It must never hold a command up, so it gets a short time and a
 // tab it cannot draw on is left for the next command to try.
-async function startPointerMark(ctx: CommandContext, tab: Tab): Promise<void> {
+async function startPointerMark(ctx: CommandContext, tab: Tab, args: CommandArgs = {}): Promise<void> {
   await showPointer(
     tab.page,
     { look: ctx.pointerLook, report: (message) => ctx.log(`${tab.session} ${tab.id} ${message}`) },
     () => ctx.engine.openCdpSession(tab.page),
   );
+  showPointerNote(tab.page, parsePointerNote(args.note));
 }
 
 // Where the pointer goes for a target. Pointer events reach only what the viewport shows, so a point or an

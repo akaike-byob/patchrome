@@ -77,8 +77,8 @@ tabs the page opened.
 | Method | Resolves to |
 |---|---|
 | `open(url?, { wait, isolated })`, `goto(url, { wait })`, `reload({ wait })`, `switch(tab)` | the tab |
-| `click(element, { button, hold, double })`, `hover(element)`, `fill(element, text)`, `press(key)`, `type(text)` | the tab |
-| `drag(element, to, { button, hold })`: `to` is a ref or `{ x, y }`; `scroll(direction, { distancePx, element, hold })` | the tab |
+| `click(element, { button, hold, double, note })`, `hover(element, { note })`, `fill(element, text)`, `press(key)`, `type(text)` | the tab |
+| `drag(element, to, { button, hold, note })`: `to` is a ref or `{ x, y }`; `scroll(direction, { distancePx, element, hold, note })` | the tab |
 | `select(element, option)`: one option or a list | the tab and `selected: [{ label, value }]` |
 | `upload(element, file)`: one path or a list | the tab and `files: [{ path, bytes, isOutsideWorkingDir }]` |
 | `download(element, { out })` | `{ path, bytes, source }` |

@@ -37,6 +37,7 @@ export const cliOptions = {
   to: { type: "string" },
   button: { type: "string" },
   hold: { type: "string" },
+  note: { type: "string" },
   double: { type: "boolean", default: false },
   handoff: { type: "boolean", default: false },
   role: { type: "string" },

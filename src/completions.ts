@@ -88,6 +88,7 @@ _patchrome() {
 
   local -a pointer_target_args
   pointer_target_args=('--at[viewport point]:x,y:' '--ref[ref from the latest snapshot]:ref:')
+  local note_arg='--note[label beside the pointer]:text:'
   local hold_arg='--hold[keys held meanwhile]:keys:_values -s , key shift control alt meta primary'
 
   _arguments -C \\
@@ -124,10 +125,10 @@ _patchrome() {
         cdp) (( CURRENT == 2 )) && _values 'action' help ;;
         completions) _values 'shell' zsh ;;
         wait) _arguments $locator_args '--url[URL glob]:glob:' '--title[title text]:text:' '--gone[wait for it to go away]' '--load[load state]:state:(load domcontentloaded networkidle)' ;;
-        click) _arguments $locator_args $pointer_target_args '--button[mouse button]:button:(left right middle)' '--double[double click]' $hold_arg ;;
-        hover) _arguments $locator_args $pointer_target_args ;;
-        drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg ;;
-        scroll) _arguments $locator_args $pointer_target_args $hold_arg '1:direction:(up down left right)' '2:pixels:' ;;
+        click) _arguments $locator_args $pointer_target_args '--button[mouse button]:button:(left right middle)' '--double[double click]' $hold_arg $note_arg ;;
+        hover) _arguments $locator_args $pointer_target_args $note_arg ;;
+        drag) _arguments $locator_args $pointer_target_args '--to[viewport point or ref]:x,y or ref:' '--button[mouse button]:button:(left right middle)' $hold_arg $note_arg ;;
+        scroll) _arguments $locator_args $pointer_target_args $hold_arg $note_arg '1:direction:(up down left right)' '2:pixels:' ;;
         fill|select) _arguments $locator_args ;;
         download) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '--out[write to a file]:file:_files' ;;
         upload) _arguments $locator_args '--ref[ref from the latest snapshot]:ref:' '*:file:_files' ;;

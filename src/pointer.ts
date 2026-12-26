@@ -11,6 +11,11 @@ export interface ViewportPoint {
   y: number;
 }
 
+export interface ViewportSize {
+  width: number;
+  height: number;
+}
+
 export interface ViewportBox extends ViewportPoint {
   width: number;
   height: number;
@@ -80,6 +85,27 @@ export function parseDragDestination(raw: string): DragDestination {
     `--to takes <x>,<y> in viewport pixels or a ref, got ${raw}`,
     "for example --to 480,300 or --to @e7",
   );
+}
+
+export const longestPointerNote = 60;
+
+// The label beside the pointer that tells the person watching what comes next.
+export function parsePointerNote(raw: CommandArgs[string]): string | undefined {
+  if (raw === undefined) return undefined;
+  const note = String(raw)
+    .replace(/\s+/g, " ")
+    // Control and direction characters can hide or reorder what the person reads.
+    .replace(/\p{C}/gu, "")
+    .trim();
+  if (note === "")
+    throw new CommandError("bad_args", "--note needs a text to show", 'for example --note "open refund form"');
+  if (note.length > longestPointerNote)
+    throw new CommandError(
+      "bad_args",
+      `--note has ${note.length} characters, at most ${longestPointerNote} fit`,
+      "say in a few words what the action is for",
+    );
+  return note;
 }
 
 export function describePoint(point: ViewportPoint): string {
@@ -195,7 +221,7 @@ export function notePointerAt(page: Page, point: ViewportPoint): void {
 
 // The viewport's size, read by the command that aims the pointer. No point of a path may fall outside it:
 // a real pointer with no button down never reports a position beyond the page.
-export function noteViewport(page: Page, size: { width: number; height: number }): void {
+export function noteViewport(page: Page, size: ViewportSize): void {
   viewports.set(page, size);
 }
 
@@ -214,6 +240,15 @@ export async function gesturesSettled(page: Page): Promise<void> {
   const tail = gestureTails.get(page);
   if (tail === undefined) return;
   await Promise.race([tail, sleep(leftoverGestureWaitMs)]);
+}
+
+// Undefined takes away a note that an earlier command left fading.
+export function showPointerNote(page: Page, note: string | undefined): void {
+  marks.get(page)?.noted(note, viewports.get(page));
+}
+
+export function fadePointerNote(page: Page): void {
+  marks.get(page)?.noteDone();
 }
 
 export function unmarkPointer(page: Page): void {
@@ -238,6 +273,8 @@ export interface PointerMark {
   pressed(point: ViewportPoint, press: HeldPress): void;
   released(point: ViewportPoint, press: HeldPress): void;
   wheeled(point: ViewportPoint, direction: ScrollDirection): void;
+  noted(note: string | undefined, viewport: ViewportSize | undefined): void;
+  noteDone(): void;
 }
 
 export const unseenPointerMark: PointerMark = {
@@ -245,6 +282,8 @@ export const unseenPointerMark: PointerMark = {
   pressed: () => undefined,
   released: () => undefined,
   wheeled: () => undefined,
+  noted: () => undefined,
+  noteDone: () => undefined,
 };
 
 export function markPointerWith(page: Page, mark: PointerMark): void {
@@ -259,7 +298,7 @@ const positions = new WeakMap<Page, ViewportPoint>();
 const marks = new WeakMap<Page, PointerMark>();
 const heldPresses = new WeakMap<Page, HeldPress>();
 const gestureTails = new WeakMap<Page, Promise<unknown>>();
-const viewports = new WeakMap<Page, { width: number; height: number }>();
+const viewports = new WeakMap<Page, ViewportSize>();
 const leftoverGestureWaitMs = 1_000;
 
 function inViewport(page: Page, point: ViewportPoint): ViewportPoint {

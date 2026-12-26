@@ -86,6 +86,7 @@ part only then.
 | `hover <ref> \| <element> \| --at <x>,<y>` | move the tab's pointer there and leave it: opens hover menus and tooltips |
 | `drag <ref> \| <element> \| --at <x>,<y> --to <x>,<y> \| <ref>` | press, travel, release; both ends must show at once; `--hold` and `--button` as on click |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref> \| <element> \| --at <x>,<y>] [--hold <keys>]` | wheel over the target, or where the pointer rests; 400 px unless given; off a Mac it rounds to 100 px notches, and the reply states the distance turned; `--hold control` zooms a canvas |
+| `--note <text>` on `click`, `hover`, `drag`, `scroll` | a label beside the pointer, 60 characters at most, that tells the user what you are about to do: `click @e6 --note "open refund form"` |
 | `fill <ref> \| <element> <text>` | replace a field's value |
 | `select <ref> \| <element> <option>...` | pick options of a `<select>` by label or value, several for a multiple one; an unknown option fails at once and lists up to 20 valid ones. Any other kind of dropdown takes `click` |
 | `upload <ref> \| <element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens. A file outside your working folder waits up to a minute for the user to approve it, so tell them first; `upload_denied` means they refused, or the file changed after the check |
@@ -109,6 +110,10 @@ sees it as a small glowing dart with a ring on each press; `screenshot` leaves i
 a curved path at a hand's pace, so a pointer command takes 0.5 to 2 s and a drag up to 3 s. In a stealth
 or personal profile a ref or locator `click` moves the pointer onto the element the same way first. A
 `press` takes 0.1 s, so use a ref, a locator or a key where one does the job.
+
+A note adds no wait, fades after the action, and stays out of `screenshot`, `snapshot` and `text`. A page that
+inspects its root's styles could read it, so put nothing secret in it. With `PATCHROME_POINTER=plain` or `hidden`,
+and on a page that styles its root's `::before` or `::after`, no note shows.
 
 ## Waiting and watching
 

@@ -73,6 +73,7 @@ acting
   drag <ref> | <element> | --at <x>,<y>  --to <x>,<y>|<ref>  [--button ...] [--hold ...]
   scroll up|down|left|right [<px>] [--ref <ref> | <element> | --at <x>,<y>] [--hold ...]
         wheel under the pointer, 400 px unless given; $PATCHROME_POINTER=rich|plain|hidden draws the pointer
+        click, hover, drag and scroll take --note <text>: a label beside the pointer for the person watching
   fill <ref> <text> | fill <element> <text>
   select <ref> <option>... | select <element> <option>...
         an option is its label or its value; several go to a multiple select
@@ -278,7 +279,13 @@ export function parseCli(
   };
   const hasLocator = [values.selector, values.role, values.label, values.text].some((value) => value !== undefined);
   // The pointer flags mean something on some verbs only; elsewhere one would be dropped without a word.
-  const pointerFlags = { button: values.button, hold: values.hold, to: values.to, double: values.double || undefined };
+  const pointerFlags = {
+    button: values.button,
+    hold: values.hold,
+    to: values.to,
+    double: values.double || undefined,
+    note: values.note,
+  };
   const refuseUnusedPointerFlags = (...used: (keyof typeof pointerFlags)[]) => {
     const stray = (Object.keys(pointerFlags) as (keyof typeof pointerFlags)[]).find(
       (name) => pointerFlags[name] !== undefined && !used.includes(name),
@@ -388,7 +395,7 @@ export function parseCli(
     }
     case "click":
       refuseExtra(1);
-      refuseUnusedPointerFlags("button", "hold", "double");
+      refuseUnusedPointerFlags("button", "hold", "double", "note");
       command = "click";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
       args = {
@@ -398,18 +405,19 @@ export function parseCli(
         button: values.button,
         double: values.double,
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "hover":
       refuseExtra(1);
-      refuseUnusedPointerFlags();
+      refuseUnusedPointerFlags("note");
       command = "hover";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
-      args = { ...element, ref: rest[0] ?? values.ref, at: values.at };
+      args = { ...element, ref: rest[0] ?? values.ref, at: values.at, note: values.note };
       break;
     case "drag":
       refuseExtra(1);
-      refuseUnusedPointerFlags("button", "hold", "to");
+      refuseUnusedPointerFlags("button", "hold", "to", "note");
       command = "drag";
       if (rest[0] === undefined && values.ref === undefined && !hasLocator && values.at === undefined) need(0, "ref");
       if (values.to === undefined)
@@ -421,12 +429,13 @@ export function parseCli(
         to: values.to,
         button: values.button,
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "scroll":
       // The ref goes in --ref: the positionals are the direction and the distance.
       refuseExtra(2);
-      refuseUnusedPointerFlags("hold");
+      refuseUnusedPointerFlags("hold", "note");
       command = "scroll";
       args = {
         ...element,
@@ -434,6 +443,7 @@ export function parseCli(
         direction: need(0, "up|down|left|right"),
         distancePx: rest[1],
         hold: values.hold,
+        note: values.note,
       };
       break;
     case "fill":

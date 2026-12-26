@@ -222,6 +222,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `hover <ref>\|<element>\|--at <x>,<y>` | move the tab's own pointer there: it moves like a hand and never takes your cursor |
 | `drag <ref>\|<element>\|--at <x>,<y> --to <x>,<y>\|<ref>` | press, travel, release, for canvas apps; `--button` and `--hold` as on `click` |
 | `scroll up\|down\|left\|right [<px>] [--ref <ref>\|<element>\|--at <x>,<y>] [--hold <keys>]` | wheel under the pointer, 400 px unless given |
+| `--note <text>` on `click`, `hover`, `drag` and `scroll` | a label beside the pointer that tells you what the agent is about to do |
 | `select <ref>\|<element> <option>...` | pick options of a `<select>` by label or value; an unknown option fails at once and lists the valid ones |
 | `upload <ref>\|<element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens; a file outside the working folder [waits for you](#approving-uploads) |
 | `download <ref>\|<element> [--out <file>]` | click, wait for the download to finish and save it, to the session folder unless `--out` names a file; raise `--timeout-ms` for a big one |
@@ -371,8 +372,14 @@ started with until `patchrome daemon stop`:
 | `plain` | a flat dart in Chrome's inspector overlay, outside the page altogether |
 | `hidden` | nothing |
 
+`click`, `hover`, `drag` and `scroll` take `--note "open refund form"`: a label of at most 60 characters beside the
+pointer. It shows while the action runs, fades about a second later, and adds no wait. `screenshot`, `snapshot` and
+`text` leave it out, and a navigation removes it. While it shows, it takes the place of the rings and the trail.
+Only the `rich` look draws it: Chrome's inspector overlay, which `plain` uses, has no text for a label.
+In the `rich` look, a page that inspects its root's styles could read the note.
+
 On a page that styles its root's `::before` or `::after` itself, or transforms its root, `rich` draws the
-`plain` dart for that page, so the page keeps its own look. Use `plain` on a site that fingerprints hard.
+`plain` dart for that page and no note, so the page keeps its own look. Use `plain` on a site that fingerprints hard.
 
 `--hold primary` holds Command on a Mac and Control on Windows and Linux, so one script selects several
 things on each.
