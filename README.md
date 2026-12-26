@@ -670,7 +670,9 @@ audit log. The prompt names each file, its size and the site that gets it. `uplo
 cancelled or a minute passed. The wait does not count against `--timeout-ms`.
 
 - Real paths are compared, so a symlink in the working folder that leads out of it counts as outside.
-- A working folder that is your home folder, or above it, counts as no working folder: every file asks.
+- With Chrome on Windows a symlink sends the file it leads to, under that file's name.
+- A working folder that is your home folder, or above it, counts as no working folder: every file asks. On WSL the
+  same holds for your Windows home folder.
 - The working folder is the one the CLI, `patchrome pipe` or the Node program runs in.
 - Each file is looked up again right before it is sent. One whose real path or size changed since the check is
   refused with `upload_denied`. A rewrite that keeps the size is not noticed.

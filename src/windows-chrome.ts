@@ -70,6 +70,19 @@ export async function findWindowsChrome(): Promise<WindowsChrome> {
   return { chromePath: found.chromePath, localAppDataDir: await wslPathOf(found.localAppData) };
 }
 
+// The person's home folder on the Windows disk, as a WSL path.
+export async function findWindowsHome(): Promise<string> {
+  const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('UserProfile')`;
+  const { stdout } = await run(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedPowerShell(script)],
+    { timeout: findTimeoutMs },
+  );
+  const home = stdout.trim();
+  if (home === "") throw new Error("Windows named no home folder");
+  return wslPathOf(home);
+}
+
 const mirroredSteps =
   "add networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, run `wsl --shutdown` from Windows, and retry";
 

@@ -496,7 +496,7 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
         await requireUnchanged(files);
         await actOnTab(tab, () =>
           locator.setInputFiles(
-            files.map((file) => file.path),
+            files.map((file) => file.sentPath),
             { timeout: timeoutMs },
           ),
         ).catch((err: unknown) => explainUploadRefusal(ctx, err));
@@ -2502,7 +2502,7 @@ async function answerFileChooser(
     );
     if (!chooser.isMultiple()) requireOneFile(files, target);
     await requireUnchanged(files);
-    await actOnTab(tab, () => chooser.setFiles(files.map((file) => file.path)));
+    await actOnTab(tab, () => chooser.setFiles(files.map((file) => file.sentPath)));
   } finally {
     tab.page.off("filechooser", noteChooser);
   }

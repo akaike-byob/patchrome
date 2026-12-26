@@ -1,11 +1,15 @@
 import { access, constants, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, sep } from "node:path";
+import { detectHostPlatform, type HostPlatform } from "./host-platform.ts";
 import { CommandError } from "./protocol.ts";
+import { findWindowsHome } from "./windows-chrome.ts";
 
 export interface UploadFile {
-  // As the caller named it: a site sees this path's last part as the file name.
+  // As the caller named it.
   path: string;
+  // What Chrome opens. A site sees the last part of it as the file name.
+  sentPath: string;
   name: string;
   // Where the bytes really are, past every symlink.
   realPath: string;
@@ -13,6 +17,7 @@ export interface UploadFile {
 }
 
 export async function readUploadFiles(paths: string[]): Promise<UploadFile[]> {
+  const isSymlinkFollowed = followsSymlinks(detectHostPlatform());
   return Promise.all(
     paths.map(async (path) => {
       try {
@@ -21,7 +26,8 @@ export async function readUploadFiles(paths: string[]): Promise<UploadFile[]> {
         if (!found.isFile())
           throw new CommandError("bad_args", `${path} is not a file`, "upload takes files; name each file in a folder");
         await access(realPath, constants.R_OK);
-        return { path, name: basename(path), realPath, bytes: found.size };
+        const sentPath = isSymlinkFollowed ? path : realPath;
+        return { path, sentPath, name: basename(sentPath), realPath, bytes: found.size };
       } catch (err) {
         if (err instanceof CommandError) throw err;
         throw new CommandError(
@@ -33,13 +39,60 @@ export async function readUploadFiles(paths: string[]): Promise<UploadFile[]> {
   );
 }
 
+// The Windows Chrome sends an empty file for a symlink, so it gets the target, under the target's name.
+function followsSymlinks(platform: HostPlatform): boolean {
+  switch (platform) {
+    case "macos":
+    case "linux":
+    case "unsupported":
+      return true;
+    case "windows":
+    case "wsl":
+      return false;
+  }
+}
+
 // The files an agent may not send without a person's word: all but those inside the folder it works in.
 export async function filesOutside(workingDir: string | undefined, files: UploadFile[]): Promise<UploadFile[]> {
   const folder = workingDir === undefined ? undefined : await realpath(workingDir).catch(() => undefined);
-  const home = await realpath(homedir()).catch(() => homedir());
   // A shell opened in the home folder would otherwise put every key and document there inside the working folder.
-  if (folder === undefined || isSameOrInside(folder, home)) return files;
+  if (folder === undefined || (await holdsHomeFolder(folder))) return files;
   return files.filter((file) => !isSameOrInside(folder, file.realPath));
+}
+
+let windowsHome: Promise<string> | undefined;
+
+async function holdsHomeFolder(folder: string): Promise<boolean> {
+  const homes = [homedir()];
+  if (detectHostPlatform() === "wsl") {
+    windowsHome ??= findWindowsHome();
+    try {
+      homes.push(await windowsHome);
+    } catch {
+      // Without the answer this folder may be that home, so its files ask. The next upload looks again.
+      windowsHome = undefined;
+      return true;
+    }
+  }
+  for (const home of homes) if (await isSameOrAbove(folder, await realpath(home).catch(() => home))) return true;
+  return false;
+}
+
+// Compares the folders themselves and not only their names: a Windows disk takes a name in any letter case, and
+// also answers to a network name such as \\localhost\C$.
+async function isSameOrAbove(folder: string, path: string): Promise<boolean> {
+  if (isSameOrInside(folder, path)) return true;
+  const identityOf = (place: string) =>
+    stat(place, { bigint: true }).then(
+      ({ dev, ino }) => `${dev}:${ino}`,
+      () => undefined,
+    );
+  const folderIdentity = await identityOf(folder);
+  if (folderIdentity === undefined) return false;
+  for (let place = path; ; place = dirname(place)) {
+    if ((await identityOf(place)) === folderIdentity) return true;
+    if (dirname(place) === place) return false;
+  }
 }
 
 export function isSameOrInside(folder: string, path: string): boolean {
