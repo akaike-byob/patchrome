@@ -66,6 +66,7 @@ import {
   type CommandName,
   type DaemonStreamLine,
 } from "./protocol.ts";
+import { describeEdges, surveySnapshot } from "./partial-snapshot.ts";
 import { parseProtocolSchema, protocolHelp } from "./protocol-help.ts";
 import { locatorForRef, requestUrlGlob, type ReplayHint } from "./history.ts";
 import { parseRef, refsIn } from "./refs.ts";
@@ -293,13 +294,25 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
     }
     case "snapshot": {
       const tab = ctx.registry.currentTab(session);
-      // The page-level snapshot descends into iframes, cross-site ones included, and prefixes their refs.
-      const snapshot = await guardTab(tab, () => tab.page.ariaSnapshot({ mode: "ai", timeout: timeoutMs }));
-      tab.generations.recordSnapshot(snapshot);
+      const isViewportOnly = args.viewport === true;
+      const isElementGiven = targetFlagNames.some((name) => args[name] !== undefined && args[name] !== false);
+      if (isViewportOnly && isElementGiven)
+        throw new CommandError("bad_args", "snapshot takes --viewport or one element, not both");
+      const taken = isElementGiven
+        ? await snapshotElement(tab, parseElementTarget(args, "snapshot"), timeoutMs)
+        : await snapshotPage(tab, timeoutMs);
+      const { text: snapshot, edges } = await guardTab(tab, () =>
+        surveySnapshot(tab.page, taken, { isViewportOnly, timeoutMs }),
+      );
       const refCount = refsIn(snapshot).size;
       const title = await tab.page.title();
-      const page = { url: tab.page.url(), title, refCount };
-      const pageLines = [`url: ${page.url}`, `title: ${title}`, `refs: ${refCount}`];
+      const page = { url: tab.page.url(), title, refCount, ...(isViewportOnly ? { viewport: edges } : {}) };
+      const pageLines = [
+        `url: ${page.url}`,
+        `title: ${title}`,
+        `refs: ${refCount}`,
+        ...(isViewportOnly ? [`viewport: ${describeEdges(edges)}`] : []),
+      ];
       if (args.inline === true) return { lines: [...pageLines, snapshot], fields: { ...page, snapshot } };
       const path = await outputPath(ctx, session, args, `snapshot-${tab.id}`, "yml");
       await writeFile(path, snapshot);
@@ -1646,6 +1659,45 @@ export async function runCommand(ctx: CommandContext, call: CommandCall): Promis
       };
     }
   }
+}
+
+// The page-level snapshot descends into iframes, cross-site ones included, and prefixes their refs.
+async function snapshotPage(tab: Tab, timeoutMs: number): Promise<string> {
+  const snapshot = await guardTab(tab, () => tab.page.ariaSnapshot({ mode: "ai", timeout: timeoutMs }));
+  tab.generations.recordSnapshot(snapshot);
+  return snapshot;
+}
+
+// Playwright answers a ref from the frame's last snapshot alone, so an element snapshot by itself would end every
+// ref outside the element. A page snapshot after it keeps those, and an element keeps its ref between the two.
+async function snapshotElement(tab: Tab, target: ElementTarget, timeoutMs: number): Promise<string> {
+  const locator = targetLocator(tab, target);
+  const takeElement = () =>
+    guardTab(tab, () =>
+      locator
+        .ariaSnapshot({ mode: "ai", timeout: timeoutMs })
+        .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+    );
+  const isOutsidePage = target.kind === "ref" && !refsIn(tab.generations.latestSnapshot).has(parseRef(target.ref));
+  // A snapshot does not wait for its element by itself, as a click does.
+  await guardTab(tab, () =>
+    locator
+      .waitFor({ state: "attached", timeout: timeoutMs })
+      .catch((err: unknown) => explainActionTimeout(err, locator, target)),
+  );
+  const element = await takeElement();
+  if (isOutsidePage) {
+    tab.generations.recordSnapshot(tab.generations.latestSnapshot, refsIn(element));
+    return element;
+  }
+  const page = await snapshotPage(tab, timeoutMs);
+  const pageRefs = refsIn(page);
+  // A closed shadow root is out of the page snapshot's sight, and a locator reaches into it. Taken last, the
+  // element's own refs are the ones that work.
+  if (target.kind === "ref" || [...refsIn(element)].every((ref) => pageRefs.has(ref))) return element;
+  const again = await takeElement();
+  tab.generations.recordSnapshot(page, refsIn(again));
+  return again;
 }
 
 function siteOf(url: string): string {

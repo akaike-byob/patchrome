@@ -213,7 +213,8 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `tabs [--all]` | your tabs; `--all` lists every session's, read-only |
 | `switch <tab>`, `close [tab]` | among your own tabs |
 | `tabs --open`, `tabs --shared`, `adopt <chrome-tab-id>`, `release [tab]` | [personal profile](#personal-profile): list your own Chrome's tabs, take one into the session, hand it back |
-| `snapshot [--inline\|--out <file>]` | accessibility tree with `@refs`, iframes included, to a file |
+| `snapshot [--inline\|--out <file>]` | accessibility tree of the whole page with `@refs`, iframes included, to a file |
+| `snapshot --viewport`, `snapshot --ref <ref>`, `snapshot --selector <css>` | only what the viewport shows, or one element and what is in it; any locator works |
 | `click <ref>\|<element>`, `fill <ref>\|<element> <text>`, `press <key>` | act on the page; `<element>` is a locator, see [Scripting](#scripting) |
 | `click --selector <css> [--frame <iframe-css>]` | act on elements a snapshot cannot show: CSS pierces closed shadow roots |
 | `click --at <x>,<y>` | trusted click at viewport pixels, reaching any iframe under the point |
@@ -295,6 +296,18 @@ list tabs; the next reply that succeeds does.
 Snapshots of real pages are large. Measured during the M1 run on 13 September 2026: 18 to 278 KB
 for Wikipedia articles, and 49 KB for a Hacker News thread. That is why they go to disk, and why the
 agent greps them for what it needs.
+
+A part of the page is cheaper. Measured on two generated pages in a 1050x861 viewport:
+
+| Page | Whole | `--viewport` | One element |
+|---|---|---|---|
+| shop list, 5,011 elements | 259 KB | 2 KB | 0.2 KB, one product |
+| mail app, 3,513 elements | 162 KB | 12 KB | 106 KB, its list of 900 messages |
+
+The bytes shrink, the time does not: each form takes a snapshot of the whole page too, so that refs keep working. A ref
+from any form works in every command until the page navigates. `--viewport` ends with a line such as
+`# viewport: 700 px above, 1564 px below`. In every form, `[more below]` on a line, or above, left or right, marks a
+container that scrolls and hides content there.
 
 ### Errors
 

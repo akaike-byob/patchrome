@@ -53,7 +53,8 @@ tabs and navigation
   reload [--wait ...]
 
 reading
-  snapshot [--inline | --out <file>]
+  snapshot [--viewport | --ref <ref> | <element>] [--inline | --out <file>]
+        the whole page, what the viewport shows, or one element and what is in it
   screenshot [--full] [<element>] [--out <file> | <file>]
   text [<element>] [--inline | --out <file>]
   eval <js> | --file <script.js> | - [--main-world] [--inline | --out <file>]      - reads the script from stdin
@@ -333,7 +334,7 @@ export function parseCli(
     case "snapshot":
       refuseExtra(0);
       command = "snapshot";
-      args = { inline: values.inline, out };
+      args = { ...element, at: values.at, viewport: values.viewport, inline: values.inline, out };
       break;
     case "screenshot": {
       refuseExtra(1);

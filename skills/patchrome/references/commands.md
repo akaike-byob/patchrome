@@ -58,12 +58,20 @@ first, `--frame <iframe-css>` looks inside that iframe.
 
 | Command | Does |
 |---|---|
-| `snapshot [--inline \| --out <file>]` | accessibility tree with refs, iframes included; `--inline` only for small pages |
+| `snapshot [--inline \| --out <file>]` | accessibility tree of the whole page with refs, iframes included; `--inline` only for small pages |
+| `snapshot --viewport` | only what the viewport shows now; the last line says how much of the page lies above and below |
+| `snapshot --ref <ref> \| <element>` | one element and everything in it |
 | `text [<element>] [--inline \| --out <file>]` | visible text of the page or one element |
 | `screenshot [--full] [<element>] [--out <file> \| <file>]` | PNG to a file; without `--full` or an element, one image pixel is one `--at` pixel |
 | `eval <js> [--main-world] [--inline \| --out <file>]` | JS expression, prints JSON; `--json` puts it under `value` |
 | `eval --file <script.js>`, `eval -` | the script from a file or stdin, so shell quoting cannot break it |
 | `extract <schema> [<element>] [--inline \| --out <file>]` | CSS selectors to JSON rows: `{"rows": "li.item", "fields": {"name": "h2", "url": {"selector": "a", "attr": "href"}}}` |
+
+On a big page, `--viewport` or one element costs a fraction of the whole tree: 2 KB instead of 259 KB on a list of
+1,000 products. Refs from any form work in every command, and refs of an earlier snapshot keep working while the page
+has not navigated. `[more below]`, `[more above]`, `[more left]` and `[more right]` on a line mark a container that
+scrolls and hides content there: `scroll down --ref <its ref>`, then snapshot again. A long list may load the hidden
+part only then.
 
 `eval` runs in an isolated world: the DOM works, page globals (`window.myApp`) read as undefined.
 `--main-world` sees them but runs inside the page's own realm, which a protected site can notice.

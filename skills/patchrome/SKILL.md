@@ -30,6 +30,8 @@ Copy refs exactly from a `[ref=...]` in the latest snapshot. A locator works any
 survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or
 `--selector <css>`, with `--exact`, `--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
 
+A big page: `snapshot --viewport` keeps what shows now, `snapshot --ref @f1e6` one element and its contents.
+`[more below]` marks a list that scrolls: `scroll down --ref <its ref>`.
 Dropdown: `select <element> <option>`. Files: `upload <element> <file>`, `download <element>`.
 `opened: t4` in a reply is a new tab: `switch t4`.
 
@@ -49,8 +51,7 @@ Your own localhost app: add `--profile debug` to every call; `console`, `errors`
 
 ## Rules
 
-- Run `session close` when the task is done: open tabs slow the user's machine. Reuse a tab with
-  `goto`; `open` only for pages side by side.
+- Run `session close` when the task is done. Reuse a tab with `goto`; `open` only for pages side by side.
 - Tabs idle for 15 minutes close. The next command reloads them and prints a `note:`; snapshot again.
 - Read with `snapshot`, `text` and `extract` first; `eval` is for what they cannot show.
 - Never pipe patchrome into `head` or `tail`: it hides the exit code.
@@ -58,8 +59,8 @@ Your own localhost app: add `--profile debug` to every call; `console`, `errors`
 - Never close, switch to or act on another session's tabs. `tabs --all` is for looking only.
 - Grep snapshot and text files; never `cat` one whole.
 - Wait for a condition (`wait --url`, `--text`, `--selector`), never `sleep`. Quote globs.
-- A bot wall's interstitial ("Just a moment") often clears by itself. Only a
-  `wait --title "<interstitial title>" --gone` that times out means blocked.
+- A bot wall's "Just a moment" page often clears by itself. Only a
+  `wait --title "<its title>" --gone` that times out means blocked.
 - Never solve a CAPTCHA yourself. When `challenge` reports `pending`, tell the user and run
   `challenge --handoff`.
 - A 2FA code, a consent screen, a payment check: tell the user, then `handoff "<what to do>"`. It waits
@@ -68,8 +69,7 @@ Your own localhost app: add `--profile debug` to every call; `console`, `errors`
 - Never run `daemon stop` or `session close <other session>` unless the user asks.
 - Proxy rules route every session in the profile: change them only when the user asks. Never put a
   proxy password in a command.
-- If `patchrome session` prints a new name on each call, export `PATCHROME_SESSION` for the
-  task.
+- If `patchrome session` prints a new name on each call, export `PATCHROME_SESSION`.
 
 ## Errors
 

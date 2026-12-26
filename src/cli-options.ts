@@ -11,6 +11,7 @@ export const cliOptions = {
   shared: { type: "boolean", default: false },
   inline: { type: "boolean", default: false },
   full: { type: "boolean", default: false },
+  viewport: { type: "boolean", default: false },
   ref: { type: "string" },
   "main-world": { type: "boolean", default: false },
   url: { type: "string" },
