@@ -186,7 +186,8 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   stdin, stdout and stderr to a Windows program, so the CLI starts `node.exe` with a short relay that
   joins the two to the daemon's pipe. No port opens. To start the daemon, the CLI runs the Windows
   patchrome of its own release through `npx`; `PATCHROME_WINDOWS_CLI` names a checkout's
-  `bin\patchrome.js` instead. The daemon's files stay on the Windows disk, under
+  `bin\patchrome.js` instead. `PATCHROME_POINTER`, `PATCHROME_IDLE_MS` and `PATCHROME_SESSION_IDLE_MS`
+  set in WSL go along to a daemon that the CLI starts. The daemon's files stay on the Windows disk, under
   `%USERPROFILE%\.cache\patchrome`, and the CLI reads them through `/mnt/c`. File arguments go to the
   daemon as Windows paths, and the paths it answers with come back as WSL paths. The files and working
   folder of an `upload` go as real paths, since Windows may not follow a symlink made in WSL.

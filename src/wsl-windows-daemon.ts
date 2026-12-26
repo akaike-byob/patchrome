@@ -75,11 +75,21 @@ export async function startWindowsDaemon(profile: string, env: NodeJS.ProcessEnv
   const { file, args } = windowsCliCommand(env);
   const { stdout } = await run(file, [...args, "__daemon-endpoint", "--profile", profile, "--start"], {
     cwd: windowsDriveDir(),
+    env: withDaemonSettings(env),
     timeout: windowsCliTimeoutMs,
   }).catch((err: unknown) => {
     throw windowsCliFailure(err);
   });
   rememberCacheRoots(stdout, env);
+}
+
+// What a daemon reads from its environment when it starts.
+const daemonSettings = ["PATCHROME_POINTER", "PATCHROME_IDLE_MS", "PATCHROME_SESSION_IDLE_MS"];
+
+// WSL hands a Windows program only the variables that WSLENV names.
+function withDaemonSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const passedOn = [env.WSLENV, ...daemonSettings.filter((name) => env[name] !== undefined)];
+  return { ...env, WSLENV: passedOn.filter((entry) => entry !== undefined && entry !== "").join(":") };
 }
 
 // Runs the words on the Windows patchrome with this terminal, and gives back its exit code.
