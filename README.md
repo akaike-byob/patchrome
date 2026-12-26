@@ -148,7 +148,7 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   `$CLAUDE_CODE_SESSION_ID`, the terminal's tty, then the first non-shell parent process. Claude Code
   sessions need no setup.
 - **Tab ownership.** Commands from one session run in order. Different sessions run in parallel.
-  Popups join the session whose click opened them. If your current tab closes, the next command fails
+  Popups join the session whose click opened them, and the session's next reply names them. If your current tab closes, the next command fails
   with `tab_gone` instead of acting on someone else's tab.
 - **Shared profile.** Cookies and logins are shared: log in once, and every agent is logged in. A
   session started with `open --isolated` gets its own in-memory cookie jar instead, gone when the
@@ -273,6 +273,20 @@ Plain text by default, a few lines an agent can read cheaply. Pass `--json` for 
 ```json
 {"ok":true,"data":{"path":"/Users/you/.cache/patchrome/stealth/sessions/readme-example/snapshot-t3-1.yml","url":"https://en.wikipedia.org/wiki/Web_browser","title":"Web browser - Wikipedia","refCount":993}}
 ```
+
+When a page opened a tab since your session's last reply, the CLI names it on stderr, so a redirected stdout
+holds the answer alone. `--json` adds an `opened` array of `{id, url}` instead. Your current tab stays the same:
+
+```
+clicked link "Invoice"
+url: https://shop.example/orders
+title: Orders
+opened: t4 https://shop.example/invoice/17
+hint: patchrome switch t4
+```
+
+A tab that opens after the reply appears in the next one. An error, `watch` and `console --follow` do not
+list tabs; the next reply that succeeds does.
 
 Snapshots of real pages are large. Measured during the M1 run on 13 September 2026: 18 to 278 KB
 for Wikipedia articles, and 49 KB for a Hacker News thread. That is why they go to disk, and why the

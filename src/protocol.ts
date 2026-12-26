@@ -121,6 +121,8 @@ export interface DaemonStreamLine {
 export interface CommandData {
   lines: string[];
   fields: Record<string, unknown>;
+  // News beside the answer. Plain output sends it to stderr, so a redirected stdout holds the answer alone.
+  notices?: string[];
   // How the command replays from history; the daemon keeps it and never sends it.
   replay?: ReplayHint;
 }

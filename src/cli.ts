@@ -982,6 +982,8 @@ function print(response: DaemonResponse, isJson: boolean): number {
     process.stdout.write(
       isJson ? `${JSON.stringify({ ok: true, data: response.data.fields })}\n` : `${response.data.lines.join("\n")}\n`,
     );
+    const { notices = [] } = response.data;
+    if (!isJson && notices.length > 0) process.stderr.write(`${notices.join("\n")}\n`);
     return 0;
   }
   const { error } = response;

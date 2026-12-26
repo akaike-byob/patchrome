@@ -43,7 +43,7 @@ import {
 } from "./protocol.ts";
 import { RouteTable } from "./routes.ts";
 import { loadSavedSessions, pruneSessionFolders, saveSessions } from "./session-store.ts";
-import { SessionRegistry, type SavedSession } from "./sessions.ts";
+import { SessionRegistry, type SavedSession, type Tab } from "./sessions.ts";
 import { dropSavedTabGroups, endLeftoverChrome } from "./leftover-chrome.ts";
 import { tabGroupColorFor, tabGroupTitleFor } from "./tab-groups.ts";
 import { parseJsonInput } from "./validate.ts";
@@ -591,13 +591,13 @@ export async function runDaemon(
       try {
         await launched;
         const deadlineMs = request.timeoutMs + commandGraceMs;
-        const { lines, fields } = await settleWithin(
+        const { ran, reopenedNote } = await settleWithin(
           (async () => {
-            const reopenedNote = await restoreIfSaved(request);
-            const ran = await runCommand(ctx, call);
-            await recordHistory(request, ran);
+            const noteOnReopening = await restoreIfSaved(request);
+            const answer = await runCommand(ctx, call);
+            await recordHistory(request, answer);
             lastCommandAtMs.set(request.session, Date.now());
-            return reopenedNote === undefined ? ran : { ...ran, lines: [reopenedNote, ...ran.lines] };
+            return { ran: answer, reopenedNote: noteOnReopening };
           })(),
           deadlineMs,
           () => {
@@ -611,7 +611,10 @@ export async function runDaemon(
             );
           },
         );
-        return { id: request.id, ok: true, data: { lines, fields } };
+        // Taken here and not in the work above: a command that outlives its deadline has no reply to name them in.
+        const { lines, fields, notices } = withOpenedTabs(ran, registry.takeUnreportedTabs(request.session));
+        const notedLines = reopenedNote === undefined ? lines : [reopenedNote, ...lines];
+        return { id: request.id, ok: true, data: { lines: notedLines, fields, notices } };
       } catch (err) {
         const error = toCommandError(err);
         log(`${request.session} ${request.command} failed: ${error.code} ${error.message}`);
@@ -625,6 +628,20 @@ export async function runDaemon(
     });
     send(socket, await current);
   }
+}
+
+// The current tab stays as it was, so the reply is where an agent learns that a page opened another one.
+function withOpenedTabs(reply: CommandData, tabs: Tab[]): CommandData {
+  if (tabs.length === 0) return reply;
+  const opened = tabs.map((tab) => ({ id: tab.id, url: tab.page.url() }));
+  return {
+    ...reply,
+    notices: [
+      ...opened.map(({ id, url }) => `opened: ${id} ${url}`),
+      `hint: ${opened.map(({ id }) => `patchrome switch ${id}`).join(" or ")}`,
+    ],
+    fields: { ...reply.fields, opened },
+  };
 }
 
 // Patchright 1.63 starts request interception from the CRPage constructor without awaiting or catching it.

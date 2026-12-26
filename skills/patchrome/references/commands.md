@@ -24,6 +24,10 @@ default to 10 min), `--session <name>`, `--profile <name>` (default `stealth`).
 Plain output is a few lines. A value over 2 KB goes to a file in the session folder and stdout carries
 the path. `--inline` always prints the value; `--out <file>` always writes that file.
 
+When a page opened a tab since your last reply, stderr carries `opened: t4 <url>` and the hint
+`patchrome switch t4`, so stdout holds the value alone; `--json` adds `opened: [{id, url}]` instead. Your current tab stays the same. A tab that opens
+late appears in the next reply. Errors do not list tabs; the next reply that succeeds does.
+
 ## Elements: refs and locators
 
 `<element>` is one of:
