@@ -24,6 +24,7 @@ import {
 import type { CopyGuard } from "./copy-guard.ts";
 import { consoleLine, isAtLeast, parseConsoleLevel, type PageDiagnostics } from "./diagnostics.ts";
 import type { BrowserEngine } from "./engine.ts";
+import { detectHostPlatform } from "./host-platform.ts";
 import { longestHandoffReason, type Handoffs, type HandoffOutcome } from "./handoffs.ts";
 import { freeFilePath, safeFileName, shownSourceUrl } from "./downloads.ts";
 import { extractRowsInPage, parseExtractSchema } from "./extract.ts";
@@ -71,6 +72,7 @@ import { describePages, parsePageRanges, type PageRange } from "./pdf-pages.ts";
 import { pdfBytesOf, readPdfText, showsPdf } from "./pdf-tab.ts";
 import { parseProtocolSchema, protocolHelp } from "./protocol-help.ts";
 import { locatorForRef, requestUrlGlob, type ReplayHint } from "./history.ts";
+import { raiseRequestWindow } from "./request-window.ts";
 import { parseRef, refsIn } from "./refs.ts";
 import type { RouteRule, RouteTable } from "./routes.ts";
 import { z } from "zod";
@@ -1783,9 +1785,11 @@ async function handOff(ctx: CommandContext, call: CommandCall): Promise<CommandD
       // A second call may have waited in the queue behind the one that opened the window.
       if (ctx.handoffs.has(session)) return;
       const tab = ctx.registry.currentTabEvenWithDialog(session);
-      await ctx.handoffs.start(tab, reason, () =>
-        ctx.engine.askForHandoff(tab.page, { session, reason, site: siteOf(tab.page.url()) }),
-      );
+      await ctx.handoffs.start(tab, reason, () => {
+        const window = ctx.engine.askForHandoff(tab.page, { session, reason, site: siteOf(tab.page.url()) });
+        void raiseRequestWindow(detectHostPlatform());
+        return window;
+      });
     });
   }
   const outcome = await ctx.handoffs.outcomeFor(session, { timeoutMs, callerGone: call.disconnected });

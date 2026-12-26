@@ -417,7 +417,8 @@ patchrome handoff "Type the 2FA code from your phone"
 
 The tab comes forward, and a small Chrome window shows the site, the reason, the session's name and two buttons:
 Done, and Can't do this. It opens beside the tab's window when the screen has room, and its Show tab button brings
-the tab back to the front. Nothing is added to the page. Closing the window counts as Can't do this, which the agent
+the tab back to the front. On Windows and WSL it opens above your other windows and leaves the keyboard where you
+type; the tab's window can stay behind them until you click Show tab. Nothing is added to the page. Closing the window counts as Can't do this, which the agent
 gets as `handoff_declined`. If the tab closes, the window closes too and the agent gets `tab_gone`.
 
 - The command waits 10 minutes, or `--timeout-ms`. The window outlives it: when the agent's shell ends or the time
