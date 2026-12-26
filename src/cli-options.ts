@@ -53,4 +53,5 @@ export const cliOptions = {
   format: { type: "string" },
   bail: { type: "boolean", default: false },
   file: { type: "string" },
+  html: { type: "string" },
 } as const;

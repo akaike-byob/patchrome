@@ -78,6 +78,7 @@ tabs the page opened.
 |---|---|
 | `open(url?, { wait, isolated })`, `goto(url, { wait })`, `reload({ wait })`, `switch(tab)` | the tab |
 | `click(element, { button, hold, double, note })`, `hover(element, { note })`, `fill(element, text)`, `press(key)`, `type(text)` | the tab |
+| `paste(text)`, `paste({ html, text })` | the tab, `bytes`, `cells` for a table, and `clipboard`: `restored`, `newer_copy_kept` or `not_restored` |
 | `drag(element, to, { button, hold, note })`: `to` is a ref or `{ x, y }`; `scroll(direction, { distancePx, element, hold, note })` | the tab |
 | `select(element, option)`: one option or a list | the tab and `selected: [{ label, value }]` |
 | `upload(element, file)`: one path or a list | the tab and `files: [{ path, bytes, isOutsideWorkingDir }]` |

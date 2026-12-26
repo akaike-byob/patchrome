@@ -34,6 +34,12 @@ export const replySchemas = {
       viewport: z.object({ abovePx: z.number(), belowPx: z.number() }).optional(),
     })
     .transform(({ snapshot, ...page }) => ({ text: snapshot, ...page })),
+  pasted: tabStateSchema.extend({
+    bytes: z.number(),
+    // Table cells in the HTML, when it has a table.
+    cells: z.number().optional(),
+    clipboard: z.enum(["restored", "newer_copy_kept", "not_restored"]),
+  }),
   text: z.object({ text: z.string() }),
   evaluated: z.object({ value: z.unknown() }),
   screenshot: z.object({ path: z.string(), url: z.string() }),
@@ -48,6 +54,7 @@ export type TabState = z.infer<typeof tabStateSchema>;
 export type WaitedTabState = z.infer<typeof replySchemas.waited>;
 export type SelectedOptions = z.infer<typeof replySchemas.selected>;
 export type UploadedFiles = z.infer<typeof replySchemas.uploaded>;
+export type PastedContent = z.infer<typeof replySchemas.pasted>;
 export type DownloadedFile = z.infer<typeof replySchemas.downloaded>;
 export type PageSnapshot = z.infer<typeof replySchemas.snapshot>;
 export type SavedScreenshot = z.infer<typeof replySchemas.screenshot>;

@@ -221,6 +221,7 @@ function isHeldBack(command: CommandName): boolean {
     case "download":
     case "press":
     case "type":
+    case "paste":
     case "dialog":
     case "challenge":
     case "screenshot":

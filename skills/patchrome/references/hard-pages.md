@@ -34,7 +34,8 @@ Reach for it only when it is the shorter path. Try in this order:
 
 1. A ref or locator: `click`, `fill`. Menus, toolbars and dialogs of a canvas app are plain elements.
 2. The keyboard: `press`, `type`. In a spreadsheet, click the Name box, type `B2:D9`, press `Enter` to
-   select a range; arrows, `Shift+ArrowDown`, `Control+c` and the app's own shortcuts do the rest.
+   select a range. `paste --html table.html` fills cells from the selected one on. Arrows,
+   `Shift+ArrowDown`, `Control+c` and the app's own shortcuts do the rest.
 3. The pointer, when the thing has no element and no key:
 
 ```bash

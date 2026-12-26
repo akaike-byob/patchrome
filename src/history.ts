@@ -56,6 +56,7 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "upload":
     case "download":
     case "type":
+    case "paste":
     case "press":
     case "dialog":
     case "wait":
@@ -196,6 +197,12 @@ export function replayStep(
         "relative file paths start at the folder the script runs in, and a file outside that folder waits for the person to approve",
       );
       break;
+    case "paste": {
+      const html = valueOf("html");
+      if (html?.kind === "option" && html.value === "-")
+        notes.push("reads the HTML from stdin; replace - with a file that holds it");
+      break;
+    }
     case "login":
       notes.push("waits for a person to sign in");
       break;

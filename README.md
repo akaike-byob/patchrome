@@ -228,6 +228,7 @@ Global flags come before the command: `--json`, `--timeout-ms <n>` (default 3000
 | `upload <ref>\|<element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens; a file outside the working folder [waits for you](#approving-uploads) |
 | `download <ref>\|<element> [--out <file>]` | click, wait for the download to finish and save it, to the session folder unless `--out` names a file; raise `--timeout-ms` for a big one |
 | `type <text>` | trusted keystrokes with human gaps into the focused element |
+| `paste <text>`, `paste --html <file>\|- [<text>]` | paste into what has the focus: a table fills cells in Sheets, bold stays bold; your clipboard [comes back](#pasting) |
 | `dialog accept [<text>]`, `dialog dismiss` | answer the alert, confirm or prompt a command reported; `<text>` fills a prompt |
 | `challenge [--handoff]` | detect Turnstile, reCAPTCHA, hCaptcha, MTCaptcha, DataDome or Cloudflare's full-page check; `--handoff` raises the tab for you to solve it |
 | `handoff <reason>` | raise the tab and ask you, in a small window, to do one step in it |
@@ -561,8 +562,8 @@ await browser.run("session", "close");
 ```
 
 The methods have the CLI's names: `open`, `goto`, `reload`, `snapshot`, `click`, `fill`, `select`, `upload`,
-`download`, `hover`, `drag`, `scroll`, `press`, `type`, `text`, `eval`, `extract`, `wait`, `screenshot`, `tabs`,
-`switch`, `close` and `handoff`. An element is a ref such as `"@f1e42"`, or one of `{ role, name }`, `{ text }`,
+`download`, `hover`, `drag`, `scroll`, `press`, `type`, `paste`, `text`, `eval`, `extract`, `wait`,
+`screenshot`, `tabs`, `switch`, `close` and `handoff`. An element is a ref such as `"@f1e42"`, or one of `{ role, name }`, `{ text }`,
 `{ label }` and `{ selector }`. A failed command throws a `CommandError` with the `code`.
 [scripting.md](skills/patchrome/references/scripting.md) lists what each method returns.
 
@@ -573,6 +574,36 @@ approvals. An idle connection does not keep the process alive.
 **Sessions in scripts.** A script resolves its session the same way the CLI does. Started by Claude
 Code, it shares the agent's session and tabs. Two scripts started from the same terminal share the
 terminal's session. Set `PATCHROME_SESSION`, or `connect({ session })`, per script run.
+
+### Pasting
+
+`paste` puts a text or the HTML of a file where the focus is, with the page's own paste event:
+
+```bash
+patchrome click --at 412,236                # the first cell
+patchrome paste --html prices.html          # pasted 9 cells of HTML, clipboard restored
+patchrome paste --html - < prices.html      # the same, from stdin
+patchrome paste "12.50"                     # plain text
+```
+
+With HTML the plain text form goes along, with tabs between cells. A text after the file name replaces it. One
+paste takes 5 MB at most.
+
+Chrome pastes from the system clipboard only, so a paste borrows yours for a fraction of a second. A helper process
+saves every format of your copy in its own memory, puts the paste there, and puts your copy back. It does so too when
+the paste fails, times out, or the tab or the daemon dies. Your copy never goes to a file, a log or the page.
+
+- One paste runs at a time over all your sessions and profiles. The others wait.
+- When you copy something during the paste, your new copy stays, and the reply says so. When you copy before the
+  page has read the paste, the page gets your new copy, and the command fails with that reason.
+- A format that cannot be saved, such as a file that an app only promises, stops the paste before it touches the
+  clipboard. The error names the format.
+- A password that a password manager copied also stops the paste. The manager clears it only from a clipboard that
+  nothing has changed, so a password put back would stay there.
+- The page can read what is pasted. A site that you allowed to read the clipboard can read it at any time, with or
+  without `paste`.
+- On Linux it needs an X display. The helper stays in memory after the paste as the owner of your copy, until you
+  copy again: that is how X11 keeps a copy. On a desktop with Wayland only, the command gives `setup_required`.
 
 ### Tab completion
 

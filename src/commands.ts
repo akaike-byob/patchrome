@@ -68,6 +68,7 @@ import {
   type DaemonStreamLine,
 } from "./protocol.ts";
 import { describeEdges, surveySnapshot } from "./partial-snapshot.ts";
+import { arrivedPaste, describeClipboard, focusedPlace, pasteInto, readPasteForm } from "./paste.ts";
 import { describePages, parsePageRanges, type PageRange } from "./pdf-pages.ts";
 import { pdfBytesOf, readPdfText, showsPdf } from "./pdf-tab.ts";
 import { parseProtocolSchema, protocolHelp } from "./protocol-help.ts";
@@ -555,6 +556,51 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
         .catch(() => false);
       await actOnTab(tab, () => typeLikeAPerson(tab.page, text));
       return { ...(await describeTab(tab, `typed ${text.length} characters`)), replay: { isSecretText } };
+    }
+    case "paste": {
+      const tab = ctx.registry.currentTab(session);
+      const form = await guardTab(tab, () => readPasteForm(tab.page, args));
+      const place = await guardTab(tab, () => focusedPlace(tab.page, form.text));
+      await gesturesSettled(tab.page);
+      const { clipboard, dismissedDialogs } = await pasteInto(
+        tab,
+        form,
+        () => ctx.engine.openCdpSession(tab.page),
+        timeoutMs,
+      );
+      const arrived = place.isFrame || tab.openDialog !== undefined ? undefined : await arrivedPaste(tab.page);
+      if (arrived === "none")
+        throw new CommandError(
+          "bad_args",
+          `the page let no paste through; ${describeClipboard(clipboard)}`,
+          "click the field or cell that takes the content first, or use `patchrome type`",
+        );
+      if (arrived === "other")
+        throw new CommandError(
+          "bad_args",
+          `something else was copied before the page pasted, and the page got that instead; ${describeClipboard(clipboard)}`,
+          "undo it in the page with `patchrome press ControlOrMeta+z`, then paste again",
+        );
+      const what =
+        form.html === undefined
+          ? `${form.text.length} characters`
+          : `${form.cellCount === undefined ? `${form.byteCount} bytes` : `${form.cellCount} cells`} of HTML`;
+      const described = await describeTab(tab, `pasted ${what}, ${describeClipboard(clipboard)}`);
+      return {
+        lines: [
+          ...described.lines,
+          ...dismissedDialogs.map((dialog) => `note: the page asked during the paste, and got Cancel: ${dialog}`),
+          ...(place.isField ? [] : ["note: no field had the focus, so only a page that listens for a paste took it"]),
+        ],
+        fields: {
+          ...described.fields,
+          bytes: form.byteCount,
+          ...(form.cellCount === undefined ? {} : { cells: form.cellCount }),
+          clipboard: clipboard.kind,
+          ...(dismissedDialogs.length === 0 ? {} : { dismissedDialogs }),
+        },
+        replay: { isSecretText: place.isPassword },
+      };
     }
     case "challenge": {
       const tab = ctx.registry.currentTab(session);
