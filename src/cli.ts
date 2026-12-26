@@ -31,6 +31,7 @@ import {
   readHistory,
   type HistoryFormat,
 } from "./history.ts";
+import { withPasteHtml } from "./paste-source.ts";
 import { runPipe } from "./pipe.ts";
 import { CommandRunner, toCommandError } from "./runner.ts";
 
@@ -82,6 +83,8 @@ acting
         a file outside the working folder waits for the person to approve it
   download <ref> | <element> [--out <file>]       clicks it and saves the file; raise --timeout-ms for a big one
   type <text>
+  paste <text> | paste --html <file> | -          into what has the focus: a table fills cells, bold stays bold
+        [<text>] beside --html is its plain text form; the clipboard goes back to what it held
   press <key>
   dialog accept [<prompt-text>] | dialog dismiss  answers the alert, confirm or prompt a command reported
   challenge [--handoff]
@@ -485,6 +488,19 @@ export function parseCli(
       command = "type";
       args = { text: need(0, "text") };
       break;
+    case "paste": {
+      refuseExtra(1);
+      command = "paste";
+      if (values.html === undefined) need(0, "text");
+      const isInline = values.html?.trimStart().startsWith("<") === true;
+      args = {
+        text: rest[0],
+        html: isInline ? values.html : undefined,
+        htmlFile: values.html === undefined || values.html === "-" || isInline ? undefined : resolve(values.html),
+        htmlFromStdin: values.html === "-",
+      };
+      break;
+    }
     case "dialog":
       refuseExtra(2);
       command = "dialog";
@@ -1217,6 +1233,13 @@ async function main(argv: string[]): Promise<number> {
           ? await textFromStdin("eval -", "patchrome eval - < script.js")
           : parsed.args.js;
       parsed.args = await withEvalScript({ ...parsed.args, js });
+    }
+    if (parsed.command === "paste") {
+      const html =
+        parsed.args.htmlFromStdin === true
+          ? await textFromStdin("paste --html -", "patchrome paste --html - < table.html")
+          : parsed.args.html;
+      parsed.args = await withPasteHtml({ ...parsed.args, html });
     }
     const connection = new DaemonConnection(parsed.profile);
     try {

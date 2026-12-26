@@ -7,6 +7,7 @@ import {
   type DownloadedFile,
   type ExtractedValue,
   type PageSnapshot,
+  type PastedContent,
   type RowSchema,
   type SavedScreenshot,
   type SelectedOptions,
@@ -38,6 +39,7 @@ export type {
   ExtractedValue,
   OpenedTab,
   PageSnapshot,
+  PastedContent,
   RowSchema,
   SavedScreenshot,
   SelectedOptions,
@@ -239,6 +241,16 @@ export class Patchrome {
   // Types into whatever has the focus.
   async type(text: string, options: CommandOptions = {}): Promise<TabState> {
     return this.#ask(replySchemas.tabState, "type", [], [text], options);
+  }
+
+  // Pastes into whatever has the focus and puts the clipboard back. HTML fills cells and keeps its formatting; `text`
+  // beside it is the plain form, made from the HTML unless given.
+  async paste(content: string | { html: string; text?: string }, options: CommandOptions = {}): Promise<PastedContent> {
+    if (typeof content === "string") return this.#ask(replySchemas.pasted, "paste", [], [content], options);
+    // The command line tells HTML from a file name by its first character. Chrome puts this tag before its own copies.
+    const html = content.html.trimStart().startsWith("<") ? content.html : `<meta charset="utf-8">${content.html}`;
+    const values = content.text === undefined ? [] : [content.text];
+    return this.#ask(replySchemas.pasted, "paste", flag("html", html), values, options);
   }
 
   // The visible text of the element, or of the page. In a tab that shows a PDF, the text of its pages, each after a

@@ -1,11 +1,12 @@
 import { currentBuildId, isNewerBuild, moduleExtension } from "./build-id.ts";
 import { execFile, spawn } from "node:child_process";
-import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { clearStaleLock, isAlive, tryAcquireLock } from "./file-lock.ts";
 import { idleMsFrom, isTestHeadlessFrom, profilePaths, removeSocketFile, type ProfilePaths } from "./paths.ts";
 import { endWindowsProcessTree, windowsCommandLineOf } from "./windows-processes.ts";
 import {
@@ -34,9 +35,6 @@ const daemonControlTimeoutMs = 10_000;
 // Status skips the session queues and Chrome, so a daemon whose event loop runs answers it at once.
 const statusProbeTimeoutMs = 5_000;
 const lockPollMs = 100;
-// A lock whose owner pid is dead is stale at once. Without a pid file yet, the owner may be between
-// mkdir and writing it, so only a lock older than this is stale.
-const ownerlessLockAgeMs = 5_000;
 
 export interface CommandRequest {
   session: string;
@@ -412,41 +410,6 @@ async function startDaemonAndConnect(
     `daemon for profile ${profile} did not start within ${daemonStartTimeoutMs} ms`,
     logTail === "" ? `see ${paths.logPath}` : `last log lines: ${logTail}`,
   );
-}
-
-async function tryAcquireLock(lockDir: string): Promise<boolean> {
-  try {
-    await mkdir(lockDir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw err;
-  }
-  await writeFile(join(lockDir, "owner.pid"), String(process.pid));
-  return true;
-}
-
-async function clearStaleLock(lockDir: string): Promise<void> {
-  try {
-    const ownerPid = Number(await readFile(join(lockDir, "owner.pid"), "utf8").catch(() => "0"));
-    if (ownerPid > 0) {
-      if (isAlive(ownerPid)) return;
-    } else {
-      const { mtimeMs } = await stat(lockDir);
-      if (Date.now() - mtimeMs < ownerlessLockAgeMs) return;
-    }
-    await rm(lockDir, { recursive: true, force: true });
-  } catch {
-    // The lock vanished between checks, which means its owner finished.
-  }
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function spawnDaemon(profile: string, paths: ProfilePaths, env: NodeJS.ProcessEnv): Promise<void> {

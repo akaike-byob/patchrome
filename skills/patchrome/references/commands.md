@@ -97,6 +97,7 @@ row by row read across. A PDF over 50 MB or locked with a password is `bad_args`
 | `upload <ref> \| <element> <file>...` | set files on a file input, or click any other element and answer the file chooser it opens. A file outside your working folder waits up to a minute for the user to approve it, so tell them first; `upload_denied` means they refused, or the file changed after the check |
 | `download <ref> \| <element> [--out <file>]` | click, wait for the file and save it; prints `saved: <path>`, its size and source URL. Without `--out` it goes to the session folder. Raise `--timeout-ms` for a big file. `timeout` with a new tab in the hint means the click opened a page instead |
 | `type <text>` | trusted keystrokes into whatever has focus; click the field first |
+| `paste <text>`, `paste --html <file> \| - [<text>]` | paste into whatever has focus; click the field or first cell first. A table fills cells, bold stays bold. `-` reads the HTML from stdin; a text beside `--html` is its plain form, made from the HTML unless given. Prints `pasted 9 cells of HTML, clipboard restored`. When the reply says the clipboard could not be restored, tell the user |
 | `press <key>` | Playwright key names: `Enter`, `Tab`, `Control+a` |
 | `dialog accept [<text>]`, `dialog dismiss` | answer an alert, confirm or prompt; `<text>` fills a prompt |
 | `challenge [--handoff]` | CAPTCHA state (`none`, `pending`, `solved`); `--handoff` raises the tab for the user |

@@ -1,5 +1,6 @@
 import { localActionData, parseCli, withEvalScript } from "./cli.ts";
 import { DaemonConnection } from "./client.ts";
+import { withPasteHtml } from "./paste-source.ts";
 import { CommandError, type DaemonStreamLine, type ErrorBody } from "./protocol.ts";
 
 export type RunResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: ErrorBody };
@@ -80,6 +81,13 @@ export class CommandRunner {
           "eval - reads the terminal's stdin, which pipe and the library do not have",
           "use eval --file <script.js> instead",
         );
+      if (parsed.args.htmlFromStdin === true)
+        throw new CommandError(
+          "bad_args",
+          "paste --html - reads the terminal's stdin, which pipe and the library do not have",
+          "use paste --html <file> instead",
+        );
+      if (parsed.command === "paste") parsed.args = await withPasteHtml(parsed.args);
       if (parsed.command === "eval") parsed.args = await withEvalScript(parsed.args);
       const response = await this.#connectionFor(parsed.profile).request({
         ...parsed,

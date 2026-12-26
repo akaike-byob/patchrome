@@ -29,13 +29,14 @@ Copy refs exactly from a `[ref=...]` in the latest snapshot. A locator works any
 survives page changes: `--role button --name "Sign in"`, `--text <text>`, `--label <form label>` or
 `--selector <css>`, with `--exact`, `--nth <n>` and `--frame <iframe-css>`. `patchrome <command> --help` prints its usage.
 
-A big page: `snapshot --viewport` keeps what shows now, `snapshot --ref @f1e6` one element.
+Big page: `snapshot --viewport` keeps what shows, `snapshot --ref @f1e6` one element.
 `[more below]` marks a list that scrolls: `scroll down --ref <its ref>`.
 Dropdown: `select <element> <option>`. Files: `upload <element> <file>`, `download <element>`.
 A PDF in the tab: `text --pages 3-4`.
+Cells or bold text into what has focus: `paste --html t.html`.
 `opened: t4` in a reply is a new tab: `switch t4`.
 
-Several steps you already know: one script. `browser` drives your current tab, a method per command.
+Several known steps: one script. `browser` drives your current tab, a method per command.
 
 ```bash
 npx -y patchrome@latest run - <<'EOF'
@@ -44,7 +45,7 @@ console.log(await browser.extract({ rows: "li", fields: { name: "h2", price: ".p
 EOF
 ```
 
-Your own localhost app: add `--profile debug` to every call; `console`, `errors` and `cdp` need it.
+Your own localhost app: `--profile debug` on every call; `console`, `errors` and `cdp` need it.
 
 ## Read the reference for the task
 

@@ -45,6 +45,7 @@ export const commandNames = [
   "download",
   "press",
   "type",
+  "paste",
   "dialog",
   "challenge",
   "handoff",

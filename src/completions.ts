@@ -50,6 +50,7 @@ _patchrome() {
     'download:click a ref or locator and save the file it downloads'
     'press:press a key'
     'type:type text into the focused element'
+    'paste:paste text or HTML into the focused element'
     'dialog:accept or dismiss an alert, confirm or prompt'
     'challenge:detect a CAPTCHA, or hand it to a person'
     'handoff:ask a person to do one step in the tab, and wait for the answer'
@@ -136,6 +137,7 @@ _patchrome() {
         text) _arguments $locator_args '--pages[pages of a PDF]:pages, such as 1,5-6:' '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         screenshot|extract|eval) _arguments $locator_args '--inline[print the value]' '--out[write to a file]:file:_files' ;;
         run) _arguments '1:script:_files -g "*.(ts|js|mts|mjs)"' ;;
+        paste) _arguments '--html[HTML file, or - for stdin]:file:_files' '1:text:' ;;
         pipe) _arguments '--bail[stop at the first failure]' ;;
         dialog) _values 'answer' accept dismiss ;;
         challenge) _arguments '--handoff[raise the tab and wait for a person]' ;;
