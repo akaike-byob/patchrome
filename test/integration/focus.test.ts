@@ -1,11 +1,14 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { chromium } from "patchright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isTestHeadlessFrom } from "../../src/paths.ts";
 import {
   chromeBrowserPidsFor,
   makeHome,
+  makeTestChrome,
   runCli,
   startFixtureServer,
   stopDaemon,
@@ -111,5 +114,65 @@ describe.skipIf(process.platform !== "darwin" || isTestHeadlessFrom(process.env)
   it("lets Chrome come forward and stay when a person is needed", async () => {
     await runCli(home, "focus", ["handoff", "Type the code", "--timeout-ms", "3000"]);
     expect(frontBundleId()).toBe("com.google.Chrome");
+  });
+});
+
+// Stands in for the worker's own top-level names, which a test reaches through evaluate.
+declare const agentTabIds: Set<number>;
+declare const chrome: {
+  tabs: {
+    create: (tab: { url: string; active: boolean }) => Promise<{ id: number }>;
+    query: (filter: { active: boolean; lastFocusedWindow: boolean }) => Promise<Array<{ url: string }>>;
+  };
+};
+
+describe.skipIf(process.platform !== "darwin" || isTestHeadlessFrom(process.env))("the person's own Chrome", () => {
+  it("shows the tab the person was on after an agent's page opens a tab or a window", async () => {
+    const fixture = await startFixtureServer();
+    const { userDataDir, launch } = await makeTestChrome("personal-popup");
+    const context = await chromium.launchPersistentContext(userDataDir, {
+      ...launch,
+      headless: false,
+      viewport: null,
+      chromiumSandbox: true,
+      args: ["--enable-unsafe-extension-debugging"],
+    });
+    try {
+      const cdp = await context.browser()?.newBrowserCDPSession();
+      const loaded = await cdp?.send("Extensions.loadUnpacked", {
+        path: fileURLToPath(new URL("../../extension/personal", import.meta.url)),
+      });
+      const findWorker = () => context.serviceWorkers().find((worker) => worker.url().includes(loaded?.id ?? "none"));
+      await until(() => findWorker() !== undefined, "the extension did not start");
+      const worker = findWorker();
+      if (worker === undefined) throw new Error("the extension did not start");
+      // No native host answers here, and a worker without one closes the agent's tabs.
+      await sleep(1_000);
+      await worker.evaluate("bridge = { postMessage() {} }");
+      const viewedUrl = () =>
+        worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url);
+
+      const personUrl = `${fixture.origin}/form?name=person`;
+      const agentUrl = `${fixture.origin}/form?name=agent`;
+      const person = context.pages()[0];
+      await person?.goto(personUrl);
+      await person?.bringToFront();
+      await worker.evaluate(async (url) => {
+        agentTabIds.add((await chrome.tabs.create({ url, active: false })).id);
+      }, agentUrl);
+      await until(() => context.pages().some((page) => page.url() === agentUrl), "the agent's tab did not open");
+      const agent = context.pages().find((page) => page.url() === agentUrl);
+
+      for (const features of ["", "width=400,height=300"]) {
+        const popup = context.waitForEvent("page");
+        await agent?.evaluate((wanted) => void window.open("/form?name=popup", "", wanted), features);
+        await popup;
+        await sleep(settleMs);
+        expect(await viewedUrl()).toBe(personUrl);
+      }
+    } finally {
+      await context.close();
+      await fixture.close();
+    }
   });
 });
