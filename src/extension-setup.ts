@@ -106,7 +106,12 @@ const reloadPollMs = 250;
 
 // One request to the running extension through the bridge, next to whatever daemon is connected. Undefined when
 // Chrome is not running with the extension on, or the extension does not answer in time.
-async function askRunningExtension(kind: "hello" | "reloadExtension", env: NodeJS.ProcessEnv): Promise<unknown> {
+async function askRunningExtension(
+  kind: "hello" | "reloadExtension",
+  env: NodeJS.ProcessEnv,
+  reload?: { expectedWorkerId?: string; reloadId: string },
+  timeoutMs = extensionAnswerMs,
+): Promise<unknown> {
   const id = `cli-${randomUUID()}`;
   return new Promise((done) => {
     const socket = connect(bridgePathsFrom(env).socketPath);
@@ -116,9 +121,9 @@ async function askRunningExtension(kind: "hello" | "reloadExtension", env: NodeJ
       socket.destroy();
       done(value);
     };
-    const expiry = setTimeout(() => finish(undefined), extensionAnswerMs);
+    const expiry = setTimeout(() => finish(undefined), timeoutMs);
     socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(`${JSON.stringify({ id, kind })}\n`));
+    socket.on("connect", () => socket.write(`${JSON.stringify({ id, kind, ...reload })}\n`));
     socket.on("data", (chunk: string) => {
       answer += chunk;
       if (!answer.includes("\n")) return;
@@ -134,10 +139,15 @@ async function askRunningExtension(kind: "hello" | "reloadExtension", env: NodeJ
 interface RunningExtension {
   extensionVersion: string;
   workerStartedAtMs: number;
+  workerId?: string;
+  reloadId?: string;
 }
 
-async function runningExtension(env: NodeJS.ProcessEnv): Promise<RunningExtension | undefined> {
-  return (await askRunningExtension("hello", env)) as RunningExtension | undefined;
+async function runningExtension(
+  env: NodeJS.ProcessEnv,
+  timeoutMs = extensionAnswerMs,
+): Promise<RunningExtension | undefined> {
+  return (await askRunningExtension("hello", env, undefined, timeoutMs)) as RunningExtension | undefined;
 }
 
 export interface ExtensionUpdate extends ExtensionInstall {
@@ -151,12 +161,22 @@ export interface ExtensionUpdate extends ExtensionInstall {
 export async function updateExtension(env: NodeJS.ProcessEnv = process.env): Promise<ExtensionUpdate> {
   const install = await installExtension(env);
   const before = await runningExtension(env);
-  if (before === undefined || (await askRunningExtension("reloadExtension", env)) === undefined)
+  const reloadId = randomUUID();
+  if (
+    before === undefined ||
+    (await askRunningExtension("reloadExtension", env, { expectedWorkerId: before.workerId, reloadId })) === undefined
+  )
     return { ...install, runningVersion: before?.extensionVersion, isReloaded: false };
-  for (let waitedMs = 0; waitedMs < reloadWaitMs; waitedMs += reloadPollMs) {
+  const deadlineMs = Date.now() + reloadWaitMs;
+  while (Date.now() < deadlineMs) {
     await sleep(reloadPollMs);
-    const after = await runningExtension(env);
-    if (after !== undefined && after.workerStartedAtMs !== before.workerStartedAtMs)
+    const after = await runningExtension(env, Math.min(extensionAnswerMs, Math.max(1, deadlineMs - Date.now())));
+    if (
+      after !== undefined &&
+      (before.workerId === undefined
+        ? after.workerStartedAtMs !== before.workerStartedAtMs
+        : after.workerId !== before.workerId && after.reloadId === reloadId)
+    )
       return {
         ...install,
         runningVersion: after.extensionVersion,
@@ -198,7 +218,8 @@ export async function openChromeExtensionsPage(extensionDir: string): Promise<{ 
 
 export interface ExtensionStatus {
   isInstalled: boolean;
-  // True while Chrome runs with the extension on: the bridge exists only then.
+  isBridgeCurrent: boolean;
+  isListening: boolean;
   isConnected: boolean;
   installedVersion: string | undefined;
   // The version Chrome is running now, which lags the installed one until the extension reloads.
@@ -220,17 +241,39 @@ export async function readExtensionStatus(env: NodeJS.ProcessEnv = process.env):
     (manifest) => manifest.version,
     () => undefined,
   );
+  const running = await runningExtension(env);
+  const installedBridge = await readFile(paths.scriptPath).catch(() => undefined);
   return {
+    isBridgeCurrent: installedBridge?.equals(await readFile(packagedBridgeScript)) ?? false,
     isInstalled:
+      installedBridge !== undefined &&
       installedVersion !== undefined &&
       (await exists(hostManifestPath)) &&
       (await exists(paths.launcherPath)) &&
       (process.platform !== "win32" || (await isHostRegisteredOnWindows(hostManifestPath))),
-    isConnected: await isSocketListening(paths.socketPath),
+    isListening: running !== undefined || (await isSocketListening(paths.socketPath)),
+    isConnected: running !== undefined,
     installedVersion,
-    runningVersion: (await runningExtension(env))?.extensionVersion,
+    runningVersion: running?.extensionVersion,
     packagedVersion: (await readManifest(packagedExtensionDir)).version,
     extensionDir: paths.extensionDir,
     hostManifestPath,
+  };
+}
+
+export function bridgeFailure(status: ExtensionStatus): { message: string; hint: string } {
+  if (!status.isInstalled) return { message: "patchrome is not installed", hint: "run `patchrome extension install`" };
+  if (!status.isBridgeCurrent)
+    return {
+      message: "the installed Chrome bridge differs from this package",
+      hint: "run `patchrome extension update`",
+    };
+  return {
+    message: status.isListening
+      ? "the Chrome bridge answered but the extension did not"
+      : "no Chrome bridge is listening",
+    hint: status.isListening
+      ? "click Reload on the patchrome card in chrome://extensions"
+      : "open chrome://extensions and check that patchrome is enabled",
   };
 }

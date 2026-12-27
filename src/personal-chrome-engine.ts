@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Cookie, type Page } from "patchright";
-import { CdpRelay, extensionSetupHint, type PersonTab, type PersonTabScope } from "./cdp-relay.ts";
+import { CdpRelay, type PersonTab, type PersonTabScope } from "./cdp-relay.ts";
 import { settleWithin } from "./deadline.ts";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { playwrightCookieOf, type BrowserEngine, type DebuggingEndpoint, type ProxyFailure } from "./engine.ts";
+import { bridgeFailure, readExtensionStatus } from "./extension-setup.ts";
 import type { HandoffRequest, HandoffWindow } from "./handoffs.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import type { OriginStorage } from "./origin-storage.ts";
@@ -74,11 +75,10 @@ export class PersonalChromeEngine implements BrowserEngine {
       await sleep(bridgePollMs);
       if (await isSocketListening(this.#bridgeSocketPath)) return;
     }
-    throw new CommandError(
-      "setup_required",
-      `the patchrome extension is not connected: no bridge at ${this.#bridgeSocketPath} after ${chromeStartWaitMs} ms`,
-      extensionSetupHint,
-    );
+    const status = await readExtensionStatus();
+    if (status.runningVersion !== undefined) return;
+    const { message, hint } = bridgeFailure(status);
+    throw new CommandError("setup_required", message, hint);
   }
 
   #startChrome(): void {

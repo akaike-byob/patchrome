@@ -37,8 +37,12 @@ function show(state) {
   }
   element("share-error").hidden = true;
   element("link-dot").className = state.isConnected ? "dot on" : "dot";
-  element("link-text").textContent = state.isConnected ? "Linked to patchrome" : "Not linked";
-  element("link-help").hidden = state.isConnected;
+  element("link-text").textContent = state.isConnected
+    ? "Linked to patchrome"
+    : state.isStandby
+      ? "Another Chrome profile is linked"
+      : "Not linked";
+  element("link-help").hidden = state.isConnected || state.isStandby;
   element("link-help").textContent =
     `Run "patchrome extension install" in a terminal, then reload this extension. ${state.lastBridgeError ?? ""}`;
   element("pause").checked = state.isPaused;

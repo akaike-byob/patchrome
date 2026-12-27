@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { isNamedPipe, removeSocketFile, restrictSocketFileToOwner } from "./paths.ts";
 import { createServer, type Server } from "node:http";
@@ -82,8 +83,26 @@ const browserTargetInfo: TargetInfo = {
   attached: true,
 };
 
-export const extensionSetupHint =
-  "run `patchrome extension install`, load the folder it prints in chrome://extensions, and keep Chrome open";
+async function connectToBridge(path: string): Promise<Socket> {
+  const pollMs = 200;
+  const takeoverMs = 2000;
+  for (let waitedMs = 0; waitedMs <= takeoverMs; waitedMs += pollMs) {
+    if (waitedMs > 0) await sleep(pollMs);
+    const bridge = connect(path);
+    const connected = await new Promise<boolean>((done) => {
+      bridge.once("connect", () => done(true));
+      bridge.once("error", () => done(false));
+    });
+    if (connected) return bridge;
+  }
+  throw new CommandError(
+    "setup_required",
+    `the Chrome bridge stopped accepting connections at ${path}`,
+    extensionSetupHint,
+  );
+}
+
+const extensionSetupHint = "click Reload on the patchrome card in chrome://extensions";
 
 export class CdpRelay {
   #bridge: Socket;
@@ -113,19 +132,8 @@ export class CdpRelay {
     bridgeSocketPath: string;
     endpointSocketPath: string;
   }): Promise<CdpRelay> {
-    const bridge = connect(bridgeSocketPath);
-    await new Promise<void>((done, fail) => {
-      bridge.once("connect", done);
-      bridge.once("error", () =>
-        fail(
-          new CommandError(
-            "setup_required",
-            `the patchrome extension is not connected: nothing answers at ${bridgeSocketPath}`,
-            extensionSetupHint,
-          ),
-        ),
-      );
-    });
+    // A standby checks the ownership lock once a second.
+    const bridge = await connectToBridge(bridgeSocketPath);
     const relay = new CdpRelay(bridge, endpointSocketPath);
     relay.#readBridge();
     try {
@@ -230,7 +238,8 @@ export class CdpRelay {
 
   // Fires when Chrome quits, the extension is turned off, or the bridge ends.
   onClosed(listener: () => void): void {
-    this.#closedListeners.push(listener);
+    if (this.#isClosed) listener();
+    else this.#closedListeners.push(listener);
   }
 
   close(): void {
@@ -413,6 +422,7 @@ export class CdpRelay {
   // A WebSocket server for the one client, Patchright, with what CDP needs: text frames, fragments, ping, close.
   async #listen(): Promise<void> {
     await removeSocketFile(this.#endpointSocketPath);
+    if (this.#isClosed) throw new Error("the patchrome extension disconnected");
     const endpoint = createServer();
     this.#endpoint = endpoint;
     endpoint.on("upgrade", (request, socket) => {
@@ -435,6 +445,10 @@ export class CdpRelay {
       endpoint.listen(this.#endpointSocketPath, done);
     });
     await restrictSocketFileToOwner(this.#endpointSocketPath);
+    if (this.#isClosed) {
+      endpoint.close();
+      throw new Error("the patchrome extension disconnected");
+    }
   }
 }
 

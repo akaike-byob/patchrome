@@ -2,19 +2,57 @@
 // JSON between Chrome's stdio and a unix socket the daemon connects to. It has no imports outside Node, so
 // `patchrome extension install` can copy this one file out of the package.
 // Usage (by Chrome, through the launcher script): node bridge.mjs <socketPath> <logPath>
-import { appendFileSync, chmodSync, mkdirSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { dirname } from "node:path";
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const [socketPath, logPath] = process.argv.slice(2);
 // On Windows the socket is a named pipe: it goes with its listener, has no file to remove and no mode to set.
 const isNamedPipe = socketPath.startsWith("\\\\.\\pipe\\");
-const removeSocketFile = () => {
-  if (!isNamedPipe) rmSync(socketPath, { force: true });
-};
+// Node unlinks its bind path on close. Only bind a private path, even for the first host.
+const listenerPath = isNamedPipe ? socketPath : resolve(dirname(socketPath), `h${process.pid}`);
+const checkIntervalMs = 1000;
+// A transaction holds an OS lock across sleep and releases it even on SIGKILL.
+// Keep it outside the cache so clearing the cache cannot elect a second host.
+const election = new DatabaseSync(join(import.meta.dirname, "owner.sqlite"));
+let isOwner = false;
+let missedReplies = 0;
+const healthId = "cli-health";
+const heartbeatMs = 5000;
+const sqliteBusy = 5;
+
+let isProbing = false;
+
+function advertise() {
+  if (isNamedPipe) return;
+  if (!lstatSync(listenerPath, { throwIfNoEntry: false })) {
+    log("private socket disappeared, reconnecting");
+    process.exit(1);
+  }
+  const entry = lstatSync(socketPath, { throwIfNoEntry: false });
+  if (entry?.isSymbolicLink()) {
+    const target = readlinkSync(socketPath);
+    if (target === listenerPath) return;
+    // A crashed owner cannot unlink its private socket.
+    if (
+      dirname(target) === dirname(listenerPath) &&
+      /\/h[0-9]+$/.test(target) &&
+      lstatSync(target, { throwIfNoEntry: false })?.isSocket()
+    )
+      rmSync(target, { force: true });
+  }
+  if (entry) rmSync(socketPath);
+  symlinkSync(listenerPath, socketPath);
+  log(`published ${socketPath}`);
+}
+
 // Chrome closes the port on a host message over 1 MB, so larger ones go in pieces under that size.
 const pieceChars = 256 * 1024;
-const log = (line) => appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
+const log = (line) => {
+  mkdirSync(dirname(logPath), { recursive: true });
+  appendFileSync(logPath, `${new Date().toISOString()} pid=${process.pid} ${line}\n`);
+};
 
 let daemon;
 let nextSplitId = 1;
@@ -53,6 +91,7 @@ process.stdin.on("data", (chunk) => {
     fromChrome = fromChrome.subarray(4 + length);
     if (text.startsWith(cliAnswerPrefix)) {
       const { id } = JSON.parse(text);
+      if (id === healthId) missedReplies = 0;
       cliConnectionById.get(id)?.end(`${text}\n`);
       cliConnectionById.delete(id);
     } else daemon?.write(`${text}\n`);
@@ -61,13 +100,12 @@ process.stdin.on("data", (chunk) => {
 // Chrome closes stdin when the extension's port closes or Chrome quits.
 process.stdin.on("end", () => {
   log("Chrome closed the port");
-  removeSocketFile();
+  if (isOwner && !isNamedPipe) rmSync(listenerPath, { force: true });
   process.exit(0);
 });
 
-removeSocketFile();
 mkdirSync(dirname(logPath), { recursive: true });
-createServer((connection) => {
+const server = createServer((connection) => {
   let unread = "";
   let isDaemon = false;
   connection.setEncoding("utf8");
@@ -105,7 +143,55 @@ createServer((connection) => {
     writeToChrome(JSON.stringify({ kind: "daemonGone" }));
   });
   connection.on("error", (err) => log(`socket error: ${err.message}`));
-}).listen(socketPath, () => {
-  if (!isNamedPipe) chmodSync(socketPath, 0o600);
-  log(`listening on ${socketPath}`);
 });
+
+function listen() {
+  isOwner = true;
+  writeToChrome(JSON.stringify({ kind: "ownership", id: "cli-ownership", isOwner }));
+  if (!isNamedPipe) rmSync(listenerPath, { force: true });
+  server.listen(listenerPath, () => {
+    log(`listening on ${listenerPath}`);
+    if (!isNamedPipe) chmodSync(listenerPath, 0o600);
+    advertise();
+  });
+}
+
+function elect() {
+  if (isOwner) {
+    if (server.listening) advertise();
+    return;
+  }
+  if (isProbing) return;
+  try {
+    election.exec("BEGIN EXCLUSIVE");
+  } catch (error) {
+    if (error.errcode === sqliteBusy) return;
+    throw error;
+  }
+  // A host from an older installation does not hold the lock.
+  if (isNamedPipe || !lstatSync(socketPath, { throwIfNoEntry: false })) return listen();
+  isProbing = true;
+  const probe = connect(socketPath);
+  probe.once("connect", () => {
+    probe.destroy();
+    election.exec("ROLLBACK");
+    isProbing = false;
+  });
+  probe.once("error", (error) => {
+    if (error.code !== "ECONNREFUSED" && error.code !== "ENOENT") throw error;
+    listen();
+  });
+}
+
+writeToChrome(JSON.stringify({ kind: "ownership", id: "cli-ownership", isOwner }));
+elect();
+setInterval(elect, checkIntervalMs);
+// Count unanswered probes instead of elapsed time so sleep never counts as missed replies.
+setInterval(() => {
+  if (missedReplies >= 3) {
+    log("extension stopped answering, reconnecting");
+    process.exit(1);
+  }
+  missedReplies++;
+  writeToChrome(JSON.stringify({ kind: "hello", id: healthId }));
+}, heartbeatMs);
