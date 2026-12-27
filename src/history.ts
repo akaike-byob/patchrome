@@ -112,6 +112,10 @@ export function isReplayable(command: CommandName, args: Record<string, unknown>
     case "proxy-rule-list":
     case "proxy-test":
     case "proxy-clear":
+    // What a person does by hand from another machine is no step of the agent's flow.
+    case "remote-tabs":
+    case "remote-view":
+    case "remote-input":
       return false;
   }
 }

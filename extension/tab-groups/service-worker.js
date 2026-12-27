@@ -104,3 +104,34 @@ chrome.windows.onRemoved.addListener((windowId) => {
 
 // Tab events wake the worker if Chrome ever suspends it.
 chrome.tabs.onCreated.addListener(() => {});
+
+// The list behind the button asks the daemon through here: the daemon waits in patchromeNextRemoteListRequest and
+// answers with patchromeAnswerRemoteList.
+const waitingQuestions = [];
+const answersByRequest = new Map();
+let giveToDaemon;
+
+globalThis.patchromeNextRemoteListRequest = () =>
+  new Promise((resolve) => {
+    const waiting = waitingQuestions.shift();
+    if (waiting === undefined) giveToDaemon = resolve;
+    else resolve(waiting);
+  });
+
+globalThis.patchromeAnswerRemoteList = async ({ requestId, answer }) => {
+  answersByRequest.get(requestId)?.(answer);
+  answersByRequest.delete(requestId);
+};
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.kind !== "remoteList") return false;
+  const request = { requestId: crypto.randomUUID(), question: message.question };
+  answersByRequest.set(request.requestId, sendResponse);
+  if (giveToDaemon === undefined) waitingQuestions.push(request);
+  else {
+    giveToDaemon(request);
+    giveToDaemon = undefined;
+  }
+  // Keeps sendResponse open for the answer.
+  return true;
+});

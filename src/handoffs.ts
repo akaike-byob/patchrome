@@ -141,6 +141,15 @@ export class Handoffs {
     );
   }
 
+  // The person answered from another machine, so the window that asks here has nothing left to ask.
+  answerFor(session: string, answer: HandoffAnswer): void {
+    const handoff = this.#bySession.get(session);
+    if (handoff === undefined) return;
+    const { tabId, startedAtMs, window } = handoff;
+    this.#settle(session, handoff, { kind: "answered", tabId, answer, waitedMs: Date.now() - startedAtMs });
+    void window?.close().catch(() => {});
+  }
+
   // For a session that closes. Its tabs closed before, which settled a running wait.
   forget(session: string): void {
     this.#bySession.delete(session);
@@ -202,6 +211,10 @@ function isHeldBack(command: CommandName): boolean {
     case "proxy-rule-list":
     case "proxy-test":
     case "proxy-clear":
+    // The person may do the step from another machine.
+    case "remote-tabs":
+    case "remote-view":
+    case "remote-input":
       return false;
     case "open":
     case "switch":

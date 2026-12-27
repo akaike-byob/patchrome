@@ -203,6 +203,22 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
   files live on the Windows disk under `%LOCALAPPDATA%\patchrome\wsl\<profile>-<hash>`, next to a
   Linux profile folder that holds the socket and sessions.
 
+## Tabs on other machines
+
+The patchrome button in patchrome's own Chrome opens tabs of patchrome on another machine, such as a server, in this
+window. Pin it from Chrome's puzzle-piece menu, then add a machine by its ssh name, such as `hub` or `me@host`. Click the
+machine to list its open tabs, then a tab to view it and work in it: mouse, scrolling, keys, copy and paste of text,
+dropdowns, page dialogs, the address bar, and **Done** on an agent's `handoff`. Tabs that wait for you come first.
+
+- Nothing connects until you click a machine. The ssh connection closes a minute after its last tab closes here.
+- Both machines need this version of patchrome or a newer one, and `ssh NAME` must work without a password question.
+  No port opens: everything goes through that ssh connection.
+- You and the agent share the tab, so what you do shows up in the agent's next snapshot. Closing the tab here leaves the
+  tab there open.
+- A moving page arrives as video and a page at rest as one sharp picture. Tabs of a
+  [personal profile](#personal-profile) arrive as pictures only, at a lower rate.
+- File uploads, sound, Chrome's own permission prompts and the right-click menu do not come across.
+
 ## Commands
 
 Global flags come before the command: `--json`, `--timeout-ms <n>` (default 30000),

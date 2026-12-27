@@ -90,6 +90,10 @@ export const commandNames = [
   "proxy-rule-list",
   "proxy-test",
   "proxy-clear",
+  // A patchrome on another machine sends these through `__remote`; no CLI verb does.
+  "remote-tabs",
+  "remote-view",
+  "remote-input",
 ] as const;
 export type CommandName = (typeof commandNames)[number];
 

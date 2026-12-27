@@ -14,6 +14,7 @@ import {
   type Worker,
 } from "patchright";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
+import { HiddenPage } from "./hidden-page.ts";
 import { settleWithin } from "./deadline.ts";
 import { CommandError } from "./protocol.ts";
 import type { HostPlatform } from "./host-platform.ts";
@@ -47,6 +48,12 @@ export function chromeHostFor(platform: HostPlatform): ChromeHost {
     case "unsupported":
       return "local";
   }
+}
+
+// question is what the extension's page sent, checked by whoever answers it.
+export interface RemoteListRequest {
+  requestId: string;
+  question: unknown;
 }
 
 export interface DebuggingEndpoint {
@@ -95,6 +102,14 @@ export interface BrowserEngine {
   readProfileCopy(copyUserDataDir: string, origins: string[]): Promise<{ cookies: Cookie[]; origins: OriginStorage[] }>;
   debuggingEndpoint(): DebuggingEndpoint | undefined;
   openCdpSession(page: Page): Promise<CDPSession>;
+  // The hidden page that turns pictures of a tab into video. Undefined where the engine cannot open one.
+  openVideoPage(): Promise<HiddenPage | undefined>;
+  // Waits for the next thing the person asks in the list behind patchrome's button. Rejects when Chrome suspends
+  // the extension; what was asked then waits for the next call.
+  nextRemoteListRequest(): Promise<RemoteListRequest>;
+  answerRemoteList(requestId: string, answer: unknown): Promise<void>;
+  // A tab of patchrome's own that shows a tab of another machine.
+  openViewerPage(): Promise<Page>;
   startTrace(): Promise<void>;
   stopTrace(path: string): Promise<void>;
   onClosed(listener: () => void): void;
@@ -451,6 +466,37 @@ export class PatchrightEngine implements BrowserEngine {
     return this.#requireContext().newCDPSession(page);
   }
 
+  async openVideoPage(): Promise<HiddenPage> {
+    return HiddenPage.open(
+      this.#requireBrowserCdp(),
+      `chrome-extension://${this.#requireTabGroupsExtensionId()}/encoder.html`,
+    );
+  }
+
+  async nextRemoteListRequest(): Promise<RemoteListRequest> {
+    const worker = await this.#extensionWorker(this.#tabGroupsExtensionId);
+    return evaluateInWorker(
+      worker,
+      () => (globalThis as unknown as TabGroupsWorker).patchromeNextRemoteListRequest(),
+      undefined,
+    );
+  }
+
+  async answerRemoteList(requestId: string, answer: unknown): Promise<void> {
+    const worker = await this.#extensionWorker(this.#tabGroupsExtensionId);
+    await evaluateInWorker(
+      worker,
+      (reply) => (globalThis as unknown as TabGroupsWorker).patchromeAnswerRemoteList(reply),
+      { requestId, answer },
+    );
+  }
+
+  async openViewerPage(): Promise<Page> {
+    const page = await this.openForegroundPage();
+    await page.goto(`chrome-extension://${this.#requireTabGroupsExtensionId()}/viewer.html`);
+    return page;
+  }
+
   async startTrace(): Promise<void> {
     await this.#requireContext().tracing.start({ screenshots: true, snapshots: true });
   }
@@ -616,6 +662,11 @@ export class PatchrightEngine implements BrowserEngine {
     );
   }
 
+  #requireTabGroupsExtensionId(): string {
+    if (this.#tabGroupsExtensionId === undefined) throw new Error("engine not launched");
+    return this.#tabGroupsExtensionId;
+  }
+
   #requireContext(): BrowserContext {
     if (!this.#context) throw new Error("engine not launched");
     return this.#context;
@@ -657,6 +708,8 @@ interface TabGroupsWorker {
   patchromeUngroupEveryTab(): Promise<void>;
   patchromeAskForHandoff(question: { questionId: string; targetId: string } & HandoffRequest): Promise<HandoffAnswer>;
   patchromeCloseHandoffWindow(question: { questionId: string }): Promise<void>;
+  patchromeNextRemoteListRequest(): Promise<RemoteListRequest>;
+  patchromeAnswerRemoteList(reply: { requestId: string; answer: unknown }): Promise<void>;
 }
 
 interface ProxyRulesWorker {
