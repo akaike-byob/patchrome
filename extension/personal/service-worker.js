@@ -12,6 +12,25 @@ const alarmPeriodMinutes = 0.5;
 const maxRememberedGroups = 500;
 
 let bridge;
+let isStandby = false;
+let generation = 0;
+let cleanup = Promise.resolve();
+const pendingAttachments = new Set();
+const workerId = crypto.randomUUID();
+
+function releaseDaemon() {
+  generation++;
+  piecesBySplitId.clear();
+  for (const question of openQuestions.values()) question.giveUp();
+  const attaching = [...pendingAttachments];
+  cleanup = cleanup
+    .then(async () => {
+      await Promise.allSettled(attaching);
+      await letGoOfEveryTab();
+    })
+    .catch(() => {});
+}
+
 let lastBridgeError;
 // Tabs patchrome opened, and popups its tabs opened. They close when their session ends.
 const agentTabIds = new Set();
@@ -74,6 +93,8 @@ function connectBridge() {
   bridge.onDisconnect.addListener(() => {
     lastBridgeError = chrome.runtime.lastError?.message;
     bridge = undefined;
+    isStandby = false;
+    releaseDaemon();
     setTimeout(connectBridge, reconnectMs);
   });
 }
@@ -95,39 +116,65 @@ function receive(message) {
 }
 
 async function handle(message) {
-  if (message.kind === "daemonGone") return void letGoOfEveryTab().catch(() => {});
+  if (message.kind === "daemonGone") return releaseDaemon();
+  if (message.kind === "ownership") {
+    isStandby = !message.isOwner;
+    return;
+  }
+  const started = generation;
+  if (message.kind !== "hello") await cleanup;
+  if (started !== generation) return;
   try {
-    sendToBridge({ id: message.id, value: await valueFor(message) });
+    const request = valueFor(message, started);
+    if (message.kind === "openTab" || message.kind === "adoptTab") {
+      pendingAttachments.add(request);
+      request.then(
+        () => pendingAttachments.delete(request),
+        () => pendingAttachments.delete(request),
+      );
+    }
+    const value = await request;
+    if (started === generation) sendToBridge({ id: message.id, value });
   } catch (error) {
-    sendToBridge({ id: message.id, error: String(error?.message ?? error), code: error?.code });
+    if (started === generation)
+      sendToBridge({ id: message.id, error: String(error?.message ?? error), code: error?.code });
   }
 }
 
-async function valueFor({
-  kind,
-  tabId,
-  tabIds,
-  sessionId,
-  method,
-  params,
-  title,
-  color,
-  scope,
-  session,
-  reason,
-  site,
-  approvalWaitMs,
-}) {
+async function valueFor(
+  {
+    kind,
+    tabId,
+    tabIds,
+    sessionId,
+    method,
+    params,
+    title,
+    color,
+    scope,
+    session,
+    reason,
+    site,
+    approvalWaitMs,
+    expectedWorkerId,
+    reloadId,
+  },
+  started,
+) {
   if (kind === "hello")
     return {
       userAgent: navigator.userAgent,
       extensionVersion: chrome.runtime.getManifest().version,
       // Changes on every reload, which is how `patchrome extension update` sees its reload happen.
       workerStartedAtMs,
+      workerId,
+      reloadId: (await chrome.storage.local.get("reloadId")).reloadId,
     };
   // `patchrome extension update` copied new files; Chrome reads them when the extension reloads. Tabs are let
   // go first, so none stays attached to an extension that is gone.
   if (kind === "reloadExtension") {
+    if (expectedWorkerId !== undefined && expectedWorkerId !== workerId) throw new Error("Chrome worker changed");
+    if (reloadId) await chrome.storage.local.set({ reloadId });
     await letGoOfEveryTab().catch(() => {});
     setTimeout(() => chrome.runtime.reload(), reloadDelayMs);
     return {};
@@ -136,10 +183,12 @@ async function valueFor({
   if (kind === "command") {
     requireAttached(tabId);
     await requireCookieReadAllowed(method, params);
+    if (started !== generation) return;
     return (await chrome.debugger.sendCommand({ tabId, ...(sessionId ? { sessionId } : {}) }, method, params)) ?? {};
   }
   if ((await settings()).isPaused)
     throw new Refusal("setup_required", "patchrome is paused in the extension's popup; turn Pause off there");
+  if (started !== generation) return;
   switch (kind) {
     case "openTab": {
       const tab = await chrome.tabs.create({ url: "about:blank", active: false });
@@ -150,7 +199,7 @@ async function valueFor({
     case "listTabs":
       return listTabs(scope);
     case "adoptTab":
-      return adoptTab(tabId, session, approvalWaitMs);
+      return adoptTab(tabId, session, approvalWaitMs, started);
     // Answers when the person clicks, and refuses with tab_gone when the tab closes or is handed back first.
     case "askForHandoff":
       requireAttached(tabId);
@@ -232,7 +281,7 @@ async function listTabs(scope) {
     }));
 }
 
-async function adoptTab(tabId, session, approvalWaitMs) {
+async function adoptTab(tabId, session, approvalWaitMs, started) {
   const tab = await chrome.tabs.get(tabId).catch(() => {
     throw new Refusal("bad_args", `Chrome has no tab ${tabId}`);
   });
@@ -244,6 +293,7 @@ async function adoptTab(tabId, session, approvalWaitMs) {
   if (isListed(blockedHosts, host))
     throw new Refusal("adopt_denied", `${host} is on the blocked sites list in the patchrome extension's options`);
   if (!(await sharedTabIds()).has(tabId) && !isListed(allowedHosts, host)) {
+    if (started !== generation) return;
     const decision = await askPerson({
       page: "approval.html",
       details: { title: tab.title ?? "", host, session },
@@ -254,6 +304,7 @@ async function adoptTab(tabId, session, approvalWaitMs) {
     if (decision === "deny") throw new Refusal("adopt_denied", `you denied session ${session} the tab on ${host}`);
     if (decision === "always") await chrome.storage.local.set({ allowedHosts: [...new Set([...allowedHosts, host])] });
   }
+  if (started !== generation) return;
   adoptedTabIds.add(tabId);
   sessionByAdoptedTab.set(tabId, session);
   try {
@@ -416,10 +467,15 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
   if (!agentTabIds.has(sourceTabId) && !adoptedTabIds.has(sourceTabId)) return;
   agentTabIds.add(tabId);
-  attachDebugger(tabId).then(
-    (targetInfo) => sendToBridge({ kind: "tabOpened", tabId, targetInfo }),
+  const started = generation;
+  const attach = attachDebugger(tabId).then(
+    (targetInfo) => {
+      if (started === generation && agentTabIds.has(tabId)) sendToBridge({ kind: "tabOpened", tabId, targetInfo });
+    },
     () => agentTabIds.delete(tabId),
   );
+  pendingAttachments.add(attach);
+  void attach.finally(() => pendingAttachments.delete(attach));
 });
 // An attached tab that heads for a blocked site is let go before the page loads.
 chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
@@ -444,7 +500,8 @@ async function popupState() {
   };
   const present = (tabs) => tabs.filter((tab) => tab !== undefined);
   return {
-    isConnected: bridge !== undefined,
+    isConnected: bridge !== undefined && !isStandby,
+    isStandby,
     lastBridgeError,
     isPaused,
     agentTabs: present(await Promise.all([...agentTabIds].map(describe))),

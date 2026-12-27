@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { access, chmod, readdir, rm } from "node:fs/promises";
+import { chmod, readdir, rm } from "node:fs/promises";
+import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, resolve as resolvePath, win32 } from "node:path";
 
 import { CommandError } from "./protocol.ts";
 import { isDaemonOnWindowsFrom, windowsCacheRootsFrom } from "./wsl-windows-daemon.ts";
@@ -58,11 +59,18 @@ export function bridgePathsFrom(
 ): BridgePaths {
   const bridgeDir = join(installRoot(env), "bridge");
   // The socket and the log are made while Chrome runs, so they stay with the other runtime files.
-  const runtimeDir = join(cacheRoot(env), "bridge");
+  const runtimeDir = resolvePath(cacheRoot(env), "bridge");
+  const socketPath = localSocketPathIn(runtimeDir, "bridge", platform);
+  if (!isNamedPipe(socketPath) && Buffer.byteLength(socketPath) > maxSocketPathBytes)
+    throw new CommandError(
+      "bad_args",
+      `bridge path ${socketPath} is over ${maxSocketPathBytes} bytes`,
+      "use a shorter PATCHROME_HOME",
+    );
   return {
     bridgeDir,
     runtimeDir,
-    socketPath: localSocketPathIn(runtimeDir, "bridge", platform),
+    socketPath,
     // Chrome on Windows starts a host through cmd.exe, which runs a batch file and not a shell script.
     launcherPath: join(bridgeDir, platform === "win32" ? "patchrome-bridge.bat" : "patchrome-bridge"),
     scriptPath: join(bridgeDir, "bridge.mjs"),
@@ -107,10 +115,14 @@ function localSocketPathIn(dir: string, name: string, platform: NodeJS.Platform)
 // a pipe is found in the list Windows keeps of them.
 export async function isSocketListening(socketPath: string): Promise<boolean> {
   if (!isNamedPipe(socketPath))
-    return access(socketPath).then(
-      () => true,
-      () => false,
-    );
+    return new Promise<boolean>((resolve) => {
+      const socket = connect(socketPath);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => resolve(false));
+    });
   const pipeNames = await readdir(namedPipePrefix).catch((): string[] => []);
   return pipeNames.includes(socketPath.slice(namedPipePrefix.length));
 }

@@ -1,4 +1,10 @@
-import { installExtension, openChromeExtensionsPage, readExtensionStatus, updateExtension } from "./extension-setup.ts";
+import {
+  bridgeFailure,
+  installExtension,
+  openChromeExtensionsPage,
+  readExtensionStatus,
+  updateExtension,
+} from "./extension-setup.ts";
 import { defaultProfileFrom, saveDefaultProfile, userConfigPathFrom } from "./user-config.ts";
 import { isDaemonOnWindowsFrom, runWindowsCli } from "./wsl-windows-daemon.ts";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -989,7 +995,7 @@ export async function localActionData(
         : update.runningVersion === undefined
           ? [
               `extension ${update.extensionVersion} is in ${update.extensionDir}`,
-              "Chrome is not running with the extension on; it loads these files at its next start",
+              "Chrome did not acknowledge the reload. Check the patchrome card in chrome://extensions.",
               "never loaded it? run `patchrome extension install`",
             ]
           : [
@@ -1000,17 +1006,21 @@ export async function localActionData(
     }
     case "extension-status": {
       const status = await readExtensionStatus();
+      const failure = bridgeFailure(status);
       const lines = !status.isInstalled
         ? ["not installed: run `patchrome extension install`"]
         : [
             status.runningVersion === undefined
-              ? `not connected: start Chrome, and load ${status.extensionDir} in chrome://extensions if patchrome is not listed there`
+              ? `not connected: ${failure.message}. ${failure.hint}`
               : `connected: Chrome runs extension ${status.runningVersion}`,
             `installed: extension ${status.installedVersion ?? "unknown"} in ${status.extensionDir}`,
-            ...(status.installedVersion === status.packagedVersion &&
+            ...(status.isBridgeCurrent &&
+            status.installedVersion === status.packagedVersion &&
             (status.runningVersion === undefined || status.runningVersion === status.installedVersion)
               ? []
-              : [`this patchrome ships extension ${status.packagedVersion}: run \`patchrome extension update\``]),
+              : [
+                  `this patchrome ships extension ${status.packagedVersion}${status.isBridgeCurrent ? "" : " with a different bridge"}: run \`patchrome extension update\``,
+                ]),
           ];
       return { lines, fields: { ...status } };
     }
