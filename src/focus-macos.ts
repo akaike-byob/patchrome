@@ -22,15 +22,18 @@ function run(argv) {
   // A click in the Dock or on a window, or letting go of Command after Command-Tab, comes before the switch. macOS
   // counts the time since an input in steps of half a second, and reports a switch up to 1.4 s after its input.
   const deliberateWithinS = 1.5;
-  const [mouseDown, mouseUp, keyDown, modifierChanged] = [1, 2, 10, 12];
+  const [mouseDown, mouseUp, keyDown, modifierChanged, scroll, gesture] = [1, 2, 10, 12, 22, 29];
   const cameJustNow = (kind) => Number($.CGEventSourceSecondsSinceLastEventType(0, kind)) < deliberateWithinS;
-  const isDeliberate = () => [mouseDown, mouseUp, modifierChanged].some(cameJustNow);
+  // A swipe to another desktop is a gesture alone. Scrolling in the person's own app counts as a gesture too.
+  const isSwipe = () => cameJustNow(gesture) && !cameJustNow(scroll);
+  const isDeliberate = () => [mouseDown, mouseUp, modifierChanged].some(cameJustNow) || isSwipe();
 
   let guardUntilMs = 0;
   let allowUntilMs = 0;
   // When Chrome last came forward without a command that allowed it. 0 once the person is back in their app.
   let cameForwardAtMs = 0;
-  // Return in Spotlight or a launcher looks like typing in the person's app, so only a second try this soon counts.
+  // Return in Spotlight or a launcher looks like typing in the person's app, and a swipe right after scrolling looks like
+  // more scrolling, so for those only a second try this soon counts.
   const insistAfterMs = 700;
   const insistWithinMs = 6000;
   let gaveBackAtMs = 0;
@@ -68,7 +71,7 @@ function run(argv) {
           startedAtMs = nowMs;
         }
         const sinceGivenBackMs = nowMs - gaveBackAtMs;
-        const isInsisting = sinceGivenBackMs > insistAfterMs && sinceGivenBackMs < insistWithinMs && cameJustNow(keyDown);
+        const isInsisting = sinceGivenBackMs > insistAfterMs && sinceGivenBackMs < insistWithinMs && [keyDown, gesture].some(cameJustNow);
         if (nowMs < allowUntilMs) return;
         // A click in the person's own app can precede a popup, so the popup order still sends Chrome back.
         cameForwardAtMs = nowMs;
