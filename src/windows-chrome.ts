@@ -9,7 +9,7 @@ import { CommandError } from "./protocol.ts";
 
 const run = promisify(execFile);
 const findTimeoutMs = 30_000;
-const newIssueUrl = "https://github.com/akaike-byob/patchrome/issues/new";
+const newIssueUrl = "https://github.com/kujjwal02/patchrome/issues/new";
 
 // On WSL patchrome drives the Windows Chrome the person sees, not a Linux Chrome in WSLg. Playwright talks to
 // Chrome over fds 3 and 4, and WSL interop forwards only stdin, stdout and stderr to a Windows process. So

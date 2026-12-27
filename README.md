@@ -1,7 +1,7 @@
 # patchrome
 
 [![npm](https://img.shields.io/npm/v/patchrome)](https://www.npmjs.com/package/patchrome)
-[![CI](https://github.com/akaike-byob/patchrome/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/akaike-byob/patchrome/actions/workflows/ci.yml)
+[![CI](https://github.com/kujjwal02/patchrome/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kujjwal02/patchrome/actions/workflows/ci.yml)
 [![license](https://img.shields.io/npm/l/patchrome)](LICENSE)
 
 One stealth Chrome, shared by all your coding agents. Each agent session gets its own tabs.
@@ -117,9 +117,9 @@ The skill installs with the [`skills`](https://github.com/vercel-labs/skills) CL
 Claude Code, Codex, Cursor, Gemini CLI, OpenCode and dozens more:
 
 ```bash
-npx skills@latest add akaike-byob/patchrome            # this project's agents
-npx skills@latest add akaike-byob/patchrome -g         # every project, for your user
-npx skills@latest add akaike-byob/patchrome -g -a claude-code -a codex
+npx skills@latest add kujjwal02/patchrome            # this project's agents
+npx skills@latest add kujjwal02/patchrome -g         # every project, for your user
+npx skills@latest add kujjwal02/patchrome -g -a claude-code -a codex
 ```
 
 [`skills/patchrome/SKILL.md`](skills/patchrome/SKILL.md), 6 KB, teaches the snapshot, ref, act, wait

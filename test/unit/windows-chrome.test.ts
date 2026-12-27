@@ -122,7 +122,7 @@ describe("Windows Chrome on WSL", () => {
     expect(refusal).toMatchObject({
       code: "setup_required",
       message: "WSL networking mode is nat; patchrome on WSL supports mirrored networking only",
-      hint: "add networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, run `wsl --shutdown` from Windows, and retry. If you need nat mode, open an issue at https://github.com/akaike-byob/patchrome/issues/new",
+      hint: "add networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, run `wsl --shutdown` from Windows, and retry. If you need nat mode, open an issue at https://github.com/kujjwal02/patchrome/issues/new",
     });
     const unreadable = await requireMirroredNetworking(async () => {
       throw new Error("spawn wslinfo ENOENT");
