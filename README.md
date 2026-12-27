@@ -29,8 +29,10 @@ patchrome text
   script with refs rewritten as role and name locators. `patchrome run` runs a TypeScript file with a typed
   `browser` and no install, and `patchrome pipe` takes JSON requests from any language.
 - **Stays out of your way.** Tabs open in the background, and agents work in them while you use your desktop.
-  When the daemon first starts Chrome, macOS brings it forward for under a second, and patchrome hands
-  focus back to the app you were in. Linux and Windows leave window activation to the desktop.
+  On macOS, Chrome comes forward when it starts and when a page opens a tab or window or asks for focus.
+  patchrome gives the front back to the app you were in within a fraction of a second. Chrome stays in front only
+  for `login`, `handoff`, `challenge --handoff` and `adopt`, or when you switch to it yourself.
+  Linux and Windows leave window activation to the desktop.
 
 > [!NOTE]
 > Early software. The core loop, network capture, scraping, the debug profile and scripting work

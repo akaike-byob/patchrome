@@ -8,6 +8,7 @@ import { currentBuildId, isNewerBuild } from "./build-id.ts";
 import { CopyGuard, type HostPrompts } from "./copy-guard.ts";
 import { pointerLookFrom, pointerLooks } from "./pointer-mark.ts";
 import { settleWithin } from "./deadline.ts";
+import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { detectHostPlatform } from "./host-platform.ts";
 import { hostPromptsFor } from "./host-prompts.ts";
 import { restoreSession, runCommand, type CommandCall, type CommandContext } from "./commands.ts";
@@ -15,7 +16,7 @@ import { chromeHostFor, PatchrightEngine, type BrowserEngine } from "./engine.ts
 import { PersonalChromeEngine } from "./personal-chrome-engine.ts";
 import { noteViewerStreams } from "./pdf-tab.ts";
 import { chromeLaunchError, listDisplays, resolveDisplay } from "./display.ts";
-import { PopupFocusReturn } from "./focus.ts";
+import { focusGuardFor } from "./focus.ts";
 import { PageDiagnostics } from "./diagnostics.ts";
 import { SessionEvents } from "./events.ts";
 import { Handoffs } from "./handoffs.ts";
@@ -54,7 +55,6 @@ import { parseJsonInput } from "./validate.ts";
 // Integration tests run a daemon inside the test process, where code answers the copy prompt. Neither option
 // can be set from outside: the `__daemon` entrypoint passes none, so a spawned daemon always asks a person.
 // Chrome takes the front before Playwright reports a popup, and on a loaded machine up to a few hundred ms after.
-const popupFocusGraceMs = 1_000;
 // How long a daemon whose Chrome never started keeps answering, so the command that started it hears why.
 const launchFailureGraceMs = 3_000;
 // The client gives up 30 s past a command's timeout. Answering 5 s sooner frees the session's queue for its next
@@ -142,6 +142,13 @@ export async function runDaemon(
         });
     }
   })();
+  const focusGuard = focusGuardFor({
+    platform: process.platform,
+    isHeadless,
+    userDataDir: mode === "personal" ? chromeUserDataDirFrom(env) : paths.chromeProfileDir,
+    isPersonsChrome: mode === "personal",
+    log,
+  });
   const proxy = new ProxyRouting({
     paths: { configPath: paths.proxyConfigPath, secretsPath: paths.proxySecretsPath },
     engine,
@@ -189,7 +196,6 @@ export async function runDaemon(
     });
     return regrouped;
   };
-  const popupFocusReturn = new PopupFocusReturn(popupFocusGraceMs);
   const registry = new SessionRegistry(
     (tab) => {
       network.record(tab);
@@ -223,7 +229,7 @@ export async function runDaemon(
       }
     },
     scheduleSessionsSave,
-    () => void popupFocusReturn.returnAfterPopup(),
+    () => focusGuard.notePopup(),
   );
   registry.reserveTabIds([...awaitingRestore.values()].flatMap((saved) => saved.tabs.map((tab) => tab.id)));
   const buildId = currentBuildId();
@@ -255,6 +261,7 @@ export async function runDaemon(
     clearTimeout(idleTimer);
     clearTimeout(healthTimer);
     clearInterval(parkTimer);
+    focusGuard.stop();
     await stopListening();
     // Closing Chrome closes every page, which would save empty sessions over the ones to restore.
     await saveSessionsNow();
@@ -387,6 +394,7 @@ export async function runDaemon(
       scheduleSessionsSave();
     },
     handoffs,
+    focusGuard,
     inSessionQueue,
     copyGuard: new CopyGuard({
       prompts: options.prompts ?? hostPromptsFor(detectHostPlatform(), log, approvalBundlesDirFrom(env)),
@@ -447,6 +455,8 @@ export async function runDaemon(
 
   // Chrome inherits this process's environment, so a display picked here is the one it opens on.
   async function launchBrowser(): Promise<void> {
+    // Watching before Chrome starts, since its first window takes the front.
+    await focusGuard.start();
     switch (mode) {
       case "stealth":
       case "debug":
@@ -559,7 +569,7 @@ export async function runDaemon(
       return send(socket, { id: -1, ok: false, error: toCommandError(err).toBody() });
     }
 
-    popupFocusReturn.noteRequestArrived();
+    focusGuard.noteRequest();
 
     // status and stop still work, so an outdated daemon can be inspected and replaced.
     if (request.buildId !== buildId && request.command !== "daemon-status" && request.command !== "daemon-stop") {

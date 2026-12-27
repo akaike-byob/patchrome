@@ -463,9 +463,53 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void setShared(tabId, false).catch(() => {});
 });
 // A popup belongs to the session whose tab opened it, so it is attached as soon as Chrome reports it. A tab's
+// --- Popups of an agent's tab open in front of what the person is looking at, so the person's place comes back.
+
+const viewedTabsByWindow = new Map();
+let focusedWindows = [];
+
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  viewedTabsByWindow.set(windowId, [...(viewedTabsByWindow.get(windowId) ?? []), tabId].slice(-3));
+});
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  focusedWindows = [...focusedWindows, windowId].slice(-3);
+});
+chrome.windows.onRemoved.addListener((windowId) => viewedTabsByWindow.delete(windowId));
+void chrome.tabs.query({ active: true }).then((tabs) => {
+  for (const { id, windowId } of tabs) if (!viewedTabsByWindow.has(windowId)) viewedTabsByWindow.set(windowId, [id]);
+});
+void chrome.windows.getLastFocused().then(
+  ({ id, focused }) => {
+    if (focusedWindows.length === 0) focusedWindows = [focused ? id : chrome.windows.WINDOW_ID_NONE];
+  },
+  () => {},
+);
+
+async function returnToViewedTab(popupTabId, sourceTabId) {
+  const popup = await chrome.tabs.get(popupTabId);
+  if (!popup.active) return;
+  const viewed = viewedTabsByWindow.get(popup.windowId)?.findLast((tabId) => tabId !== popupTabId);
+  if (viewed !== undefined) {
+    // The person was watching the agent's tab, so they follow it to the popup.
+    if (viewed !== sourceTabId) await chrome.tabs.update(viewed, { active: true });
+    return;
+  }
+  // The popup has a window of its own, which takes the focus a moment after it is reported.
+  for (let waitedMs = 0; focusedWindows.at(-1) !== popup.windowId && waitedMs < 1_000; waitedMs += 20)
+    await new Promise((done) => setTimeout(done, 20));
+  if (focusedWindows.at(-1) !== popup.windowId) return;
+  // With no Chrome window in focus before it, the person was in another app.
+  const viewedWindowId = focusedWindows.findLast((windowId) => windowId !== popup.windowId);
+  if (viewedWindowId === undefined || viewedWindowId === chrome.windows.WINDOW_ID_NONE) return;
+  const [viewedTab] = await chrome.tabs.query({ active: true, windowId: viewedWindowId });
+  if (viewedTab?.id !== sourceTabId) await chrome.windows.update(viewedWindowId, { focused: true });
+}
+
 // openerTabId names the active tab, not the tab whose page opened it, so the source comes from webNavigation.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
   if (!agentTabIds.has(sourceTabId) && !adoptedTabIds.has(sourceTabId)) return;
+  // A popup of the person's own tab may come from the person's own click.
+  if (agentTabIds.has(sourceTabId)) void returnToViewedTab(tabId, sourceTabId).catch(() => {});
   agentTabIds.add(tabId);
   const started = generation;
   const attach = attachDebugger(tabId).then(

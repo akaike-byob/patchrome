@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Cookie, Dialog, Download, FileChooser, Locator, Page } from "patchright";
+import type { FocusGuard } from "./focus.ts";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -151,6 +152,7 @@ export interface CommandContext {
   savedSessionNames: () => string[];
   forgetSavedSession: (session: string) => void;
   handoffs: Handoffs;
+  focusGuard: FocusGuard;
   // Runs work in the call's turn among its session's commands, after the session's saved tabs have reopened. For a
   // command that itself runs outside the queue. reopenedNote says that parked tabs were reloaded for it.
   inSessionQueue: <T>(
@@ -274,6 +276,7 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
         );
       }
       // Chrome's question closes itself before this command times out, so no tab is attached after the fact.
+      await ctx.focusGuard.letChromeForward();
       const page = await ctx.engine.adoptPersonTab(
         chromeTabId,
         session,
@@ -604,6 +607,7 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
     }
     case "challenge": {
       const tab = ctx.registry.currentTab(session);
+      if (args.handoff === true) await ctx.focusGuard.letChromeForward();
       const report = await guardTab(tab, () =>
         args.handoff === true ? waitForPersonToSolve(tab.page, timeoutMs) : inspectChallenges(tab.page),
       );
@@ -914,6 +918,7 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
       const url = requiredString(args, "url");
       const until = optionalString(args, "until");
       const browserContextId = ctx.registry.browserContextOf(session);
+      await ctx.focusGuard.letChromeForward();
       const page = await ctx.engine.openForegroundPage(browserContextId);
       const tab = ctx.registry.adoptPage(session, page, true);
       await ctx.consoleCaptureReady(tab);
@@ -1831,6 +1836,7 @@ async function handOff(ctx: CommandContext, call: CommandCall): Promise<CommandD
       // A second call may have waited in the queue behind the one that opened the window.
       if (ctx.handoffs.has(session)) return;
       const tab = ctx.registry.currentTabEvenWithDialog(session);
+      await ctx.focusGuard.letChromeForward();
       await ctx.handoffs.start(tab, reason, () => {
         const window = ctx.engine.askForHandoff(tab.page, { session, reason, site: siteOf(tab.page.url()) });
         void raiseRequestWindow(detectHostPlatform());
