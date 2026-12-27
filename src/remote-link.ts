@@ -134,7 +134,8 @@ export class RemoteLink {
       let complaint = "";
       const timer = setTimeout(() => end(`${this.#machine} did not answer`), connectTimeoutMs);
       ssh.stderr.on("data", (chunk: Buffer) => {
-        complaint = `${complaint}${chunk.toString()}`.slice(-2_000);
+        // An older patchrome prints its whole usage after the line that says what is wrong.
+        complaint = `${complaint}${chunk.toString()}`.slice(0, 10_000);
       });
       ssh.stdin.on("error", () => {});
       createInterface({ input: ssh.stdout }).on("line", (line) => {
