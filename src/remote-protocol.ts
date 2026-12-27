@@ -34,7 +34,12 @@ export const viewerInputSchema = z.discriminatedUnion("input", [
   z.object({ input: z.literal("back") }),
   z.object({ input: z.literal("forward") }),
   z.object({ input: z.literal("reload") }),
-  z.object({ input: z.literal("answer-dialog"), isAccepted: z.boolean(), text: z.string().optional() }),
+  z.object({
+    input: z.literal("answer-dialog"),
+    dialogId: z.number(),
+    isAccepted: z.boolean(),
+    text: z.string().optional(),
+  }),
   z.object({ input: z.literal("answer-handoff"), answer: z.enum(["done", "declined"]) }),
   // The viewer drew one picture, so the next may come.
   z.object({ input: z.literal("seen") }),
@@ -61,7 +66,8 @@ export const tabUpdateSchema = z.discriminatedUnion("kind", [
     kind: z.literal("state"),
     title: z.string(),
     url: z.string(),
-    dialog: z.object({ type: z.string(), message: z.string() }).optional(),
+    // The id tells a second dialog from the first when both ask the same.
+    dialog: z.object({ id: z.number(), type: z.string(), message: z.string() }).optional(),
     // What the agent asked the person to do in this tab.
     handoffReason: z.string().optional(),
     // Why the person's last navigation failed.

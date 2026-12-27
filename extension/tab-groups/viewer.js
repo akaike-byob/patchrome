@@ -87,6 +87,7 @@ async function showPicture({ dataBase64, width, height }) {
 // --- News from the other machine
 
 let isAskingText = false;
+let shownDialogId;
 
 globalThis.patchromeShow = (news) => {
   switch (news.kind) {
@@ -103,7 +104,9 @@ globalThis.patchromeShow = (news) => {
       canvas.style.cursor = news.shape;
       return;
     case "copied":
-      return void navigator.clipboard.writeText(news.text);
+      return void navigator.clipboard
+        .writeText(news.text)
+        .catch(() => (byId("failure").textContent = "Copying failed. Click in this tab, then copy again."));
     case "choices":
       return showChoices(news);
     case "ended":
@@ -120,9 +123,9 @@ function showState({ title, url, dialog, handoffReason, failure }) {
   byId("failure").textContent = failure ?? "";
   byId("handoff").hidden = handoffReason === undefined;
   byId("handoff-reason").textContent = handoffReason ?? "";
-  const wasAsking = !byId("ask").hidden;
   byId("ask").hidden = dialog === undefined;
-  if (dialog === undefined || wasAsking) return;
+  if (dialog === undefined || dialog.id === shownDialogId) return;
+  shownDialogId = dialog.id;
   isAskingText = dialog.type === "prompt";
   byId("question").textContent = dialog.message || "The page asks you to confirm.";
   byId("cancel").hidden = dialog.type === "alert";
@@ -210,8 +213,12 @@ canvas.addEventListener("pointermove", (event) => {
   waitingMove = placeOf(event);
 });
 
+let heldButton;
+
 function sendPress(input, event) {
-  const button = buttons[event.button];
+  // A cancelled press names no button.
+  const button = buttons[event.button] ?? heldButton;
+  heldButton = input === "down" ? button : undefined;
   if (button === undefined) return;
   sendWaiting();
   send({ input, ...placeOf(event), button, clickCount: Math.min(3, Math.max(1, clickCount)), held: heldIn(event) });
@@ -231,6 +238,7 @@ canvas.addEventListener("pointerdown", (event) => {
   sendPress("down", event);
 });
 canvas.addEventListener("pointerup", (event) => sendPress("up", event));
+canvas.addEventListener("pointercancel", (event) => sendPress("up", event));
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
 const pxPerLine = 40;
@@ -253,9 +261,10 @@ canvas.addEventListener(
 
 // --- Keys
 
+const longestPaste = 1_000_000;
 const modifierKeys = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "AltGraph", "NumLock"]);
-// Zoom, find and the like stay with this Chrome, and paste arrives as an event of its own.
-const ownShortcuts = new Set(["v", "w", "t", "n", "q", "+", "-", "=", "0"]);
+// Zoom, printing, switching tabs and the like stay with this Chrome, and paste arrives as an event of its own.
+const ownShortcuts = new Set("vwtnqfp+-=0123456789");
 
 function runShortcut(key) {
   switch (key) {
@@ -310,7 +319,8 @@ keys.addEventListener("input", (event) => {
 keys.addEventListener("paste", (event) => {
   event.preventDefault();
   const text = event.clipboardData.getData("text/plain");
-  if (text !== "") send({ input: "text", text });
+  if (text.length > longestPaste) byId("failure").textContent = "This text is too long to paste here.";
+  else if (text !== "") send({ input: "text", text });
 });
 
 // --- The bars
@@ -329,7 +339,12 @@ byId("ask").addEventListener("submit", (event) => {
 byId("cancel").addEventListener("click", () => answerDialog(false));
 
 function answerDialog(isAccepted) {
-  send({ input: "answer-dialog", isAccepted, ...(isAccepted && isAskingText ? { text: byId("answer").value } : {}) });
+  send({
+    input: "answer-dialog",
+    dialogId: shownDialogId,
+    isAccepted,
+    ...(isAccepted && isAskingText ? { text: byId("answer").value } : {}),
+  });
   byId("ask").hidden = true;
   keys.focus({ preventScroll: true });
 }
@@ -352,8 +367,17 @@ globalThis.patchromeStart = () => {
 if (globalThis.patchromeSend !== undefined) globalThis.patchromeStart();
 
 // Patchright makes every page believe it is visible, so the tab strip says whether anyone looks at this one.
-void chrome.tabs.getCurrent().then(({ id, windowId }) => {
+void chrome.tabs.getCurrent().then((viewerTab) => {
+  const { id } = viewerTab;
+  let { windowId } = viewerTab;
   let isWatching = true;
+  // Dragged into another window, the tab is the one in front there.
+  chrome.tabs.onAttached.addListener((tabId, { newWindowId }) => {
+    if (tabId !== id) return;
+    windowId = newWindowId;
+    isWatching = true;
+    send({ input: "watch", isWatching });
+  });
   chrome.tabs.onActivated.addListener((activated) => {
     if (activated.windowId !== windowId || (activated.tabId === id) === isWatching) return;
     isWatching = activated.tabId === id;

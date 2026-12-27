@@ -15,8 +15,13 @@ export class HiddenPage {
 
   static async open(browserCdp: CDPSession, url: string): Promise<HiddenPage> {
     const { targetId } = await browserCdp.send("Target.createTarget", { url, hidden: true });
-    const { sessionId } = await browserCdp.send("Target.attachToTarget", { targetId, flatten: false });
-    return new HiddenPage(browserCdp, targetId, sessionId);
+    try {
+      const { sessionId } = await browserCdp.send("Target.attachToTarget", { targetId, flatten: false });
+      return new HiddenPage(browserCdp, targetId, sessionId);
+    } catch (err) {
+      await browserCdp.send("Target.closeTarget", { targetId }).catch(() => {});
+      throw err;
+    }
   }
 
   private constructor(browserCdp: CDPSession, targetId: string, sessionId: string) {
@@ -24,6 +29,7 @@ export class HiddenPage {
     this.#targetId = targetId;
     this.#sessionId = sessionId;
     browserCdp.on("Target.receivedMessageFromTarget", this.#receive);
+    browserCdp.on("Target.detachedFromTarget", this.#noteDetached);
   }
 
   // One listener per event.
@@ -60,12 +66,21 @@ export class HiddenPage {
 
   async close(): Promise<void> {
     if (this.#isClosed) return;
-    this.#isClosed = true;
-    this.#browserCdp.off("Target.receivedMessageFromTarget", this.#receive);
-    for (const { reject } of this.#pending.values()) reject(new Error("the hidden page is closed"));
-    this.#pending.clear();
+    this.#end();
     await this.#browserCdp.send("Target.closeTarget", { targetId: this.#targetId }).catch(() => {});
   }
+
+  #end(): void {
+    this.#isClosed = true;
+    this.#browserCdp.off("Target.receivedMessageFromTarget", this.#receive);
+    this.#browserCdp.off("Target.detachedFromTarget", this.#noteDetached);
+    for (const { reject } of this.#pending.values()) reject(new Error("the hidden page is closed"));
+    this.#pending.clear();
+  }
+
+  #noteDetached = ({ sessionId }: { sessionId: string }): void => {
+    if (sessionId === this.#sessionId) this.#end();
+  };
 
   #receive = ({ sessionId, message }: { sessionId: string; message: string }): void => {
     if (sessionId !== this.#sessionId) return;
@@ -76,6 +91,7 @@ export class HiddenPage {
       method?: string;
       params?: EventParams;
     };
+    if (parsed.method === "Inspector.targetCrashed") return void this.close();
     if (parsed.id === undefined) {
       this.#listeners.get(parsed.method ?? "")?.(parsed.params ?? {});
       return;

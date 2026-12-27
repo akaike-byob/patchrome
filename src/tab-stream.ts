@@ -1,4 +1,4 @@
-import type { CDPSession, ElementHandle, Page } from "patchright";
+import type { CDPSession, Dialog, ElementHandle, Page } from "patchright";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { settleWithin } from "./deadline.ts";
@@ -36,6 +36,7 @@ const cursorCheckMs = 100;
 // A tab that opens this soon after the person pressed a mouse button is one they opened.
 const popupAfterPressMs = 3_000;
 
+type MouseButton = Extract<ViewerInput, { input: "down" }>["button"];
 type CursorShape = (typeof cursorShapes)[number];
 
 interface Viewer {
@@ -49,12 +50,19 @@ interface Viewer {
   failure: string | undefined;
   openDropdown: ElementHandle<Element> | undefined;
   heldKeys: Set<string>;
-  // Input runs in the order it came. Of moves that wait, only the last matters.
+  heldButtons: Set<MouseButton>;
+  // A dialog held back the release of a button or key.
+  isReleaseDue: boolean;
+  // Input runs in the order it came. Of moves that wait, only the last matters; turns of the wheel that wait add
+  // up, or a page slower than the wheel would scroll on after the person stopped.
   inputQueue: Promise<void>;
   waitingMove: Extract<ViewerInput, { input: "move" }> | undefined;
+  waitingWheel: Extract<ViewerInput, { input: "wheel" }> | undefined;
 }
 
 const viewers = new Map<string, Viewer>();
+const dialogIds = new WeakMap<Dialog, number>();
+let lastDialogId = 0;
 
 const viewArgsSchema = z.object({ viewId: z.string(), tab: z.string() });
 const inputArgsSchema = z.object({ viewId: z.string(), inputJson: z.string() });
@@ -109,8 +117,11 @@ export async function streamTab({
     failure: undefined,
     openDropdown: undefined,
     heldKeys: new Set(),
+    heldButtons: new Set(),
+    isReleaseDue: false,
     inputQueue: Promise.resolve(),
     waitingMove: undefined,
+    waitingWheel: undefined,
   };
   const tellOfPopup = (popup: Page) => {
     if (Date.now() - viewer.lastPressAtMs > popupAfterPressMs) return;
@@ -128,7 +139,11 @@ export async function streamTab({
         kind: "state",
         title: await titleOf(tab),
         url: tab.page.url(),
-        dialog: tab.openDialog && { type: tab.openDialog.type(), message: tab.openDialog.message() },
+        dialog: tab.openDialog && {
+          id: idOf(tab.openDialog),
+          type: tab.openDialog.type(),
+          message: tab.openDialog.message(),
+        },
         handoffReason: handoffReasonOf(tab, handoffs),
         failure: viewer.failure,
       };
@@ -143,8 +158,8 @@ export async function streamTab({
     viewers.delete(viewId);
     tab.page.off("popup", tellOfPopup);
     await cast.stop();
-    // A key held when the viewer vanished would stay down for the agent's next gesture.
-    if (!tab.isClosed) await Promise.all([...viewer.heldKeys].map((key) => tab.page.keyboard.up(key))).catch(() => {});
+    // A key or button held when the viewer vanished would stay down for the agent's next gesture.
+    if (!tab.isClosed) await releaseHeld(viewer).catch(() => {});
   }
   return { lines: ["view ended"], fields: { reason: tab.isClosed ? "tab_closed" : "disconnected" } };
 }
@@ -168,13 +183,16 @@ export async function applyViewerInput(
       await viewer.cast.setWatching(viewerInput.isWatching);
       return answer;
     case "answer-handoff":
-      handoffs.answerFor(viewer.tab.session, viewerInput.answer);
+      handoffs.answerFor(viewer.tab.session, viewer.tab.id, viewerInput.answer);
       return answer;
     case "answer-dialog": {
       const dialog = viewer.tab.openDialog;
+      // The agent answered the dialog that the person saw, and another one opened since.
+      if (dialog === undefined || idOf(dialog) !== viewerInput.dialogId) return answer;
       viewer.tab.openDialog = undefined;
       // The agent may have answered first; Chrome then has no dialog left to close.
-      await (viewerInput.isAccepted ? dialog?.accept(viewerInput.text) : dialog?.dismiss())?.catch(() => {});
+      await (viewerInput.isAccepted ? dialog.accept(viewerInput.text) : dialog.dismiss()).catch(() => {});
+      if (viewer.isReleaseDue) await inTurn(viewer, async () => {});
       return answer;
     }
     case "goto":
@@ -200,9 +218,23 @@ export async function applyViewerInput(
       });
       return answer;
     }
+    case "wheel": {
+      const waiting = viewer.waitingWheel;
+      viewer.waitingWheel = {
+        ...viewerInput,
+        deltaXPx: viewerInput.deltaXPx + (waiting?.deltaXPx ?? 0),
+        deltaYPx: viewerInput.deltaYPx + (waiting?.deltaYPx ?? 0),
+      };
+      if (waiting !== undefined) return answer;
+      await inTurn(viewer, async () => {
+        const wheel = viewer.waitingWheel;
+        viewer.waitingWheel = undefined;
+        if (wheel !== undefined) await sendToPage(viewer, wheel);
+      });
+      return answer;
+    }
     case "down":
     case "up":
-    case "wheel":
     case "key":
     case "text":
     case "copy":
@@ -218,9 +250,12 @@ function inTurn(viewer: Viewer, work: () => Promise<void>): Promise<void> {
   const done = viewer.inputQueue.then(async () => {
     const { tab } = viewer;
     if (viewer.isEnded || tab.isClosed) return;
-    if (tab.openDialog !== undefined) throw dialogOpenError(tab, tab.openDialog);
+    if (tab.openDialog !== undefined) {
+      viewer.isReleaseDue = viewer.heldButtons.size + viewer.heldKeys.size > 0;
+      throw dialogOpenError(tab, tab.openDialog);
+    }
     await settleWithin(
-      work(),
+      viewer.isReleaseDue ? releaseHeld(viewer).then(work) : work(),
       inputAnswerTimeoutMs,
       () => new CommandError("timeout", `the page took no input within ${inputAnswerTimeoutMs} ms`),
     );
@@ -251,22 +286,25 @@ async function sendToPage(viewer: Viewer, pageInput: PageInput): Promise<void> {
     case "down": {
       const point = pointOnPage(viewer, pageInput);
       viewer.lastPressAtMs = Date.now();
+      await viewer.openDropdown?.dispose().catch(() => {});
+      viewer.openDropdown = undefined;
       if (pageInput.button === "left" && (await offerChoices(viewer, point))) return;
       await page.mouse.move(point.x, point.y);
       notePointerAt(page, point);
       for (const key of pageInput.held) await holdKey(viewer, keyForPlatform(key, pageInput.held));
+      viewer.heldButtons.add(pageInput.button);
       await page.mouse.down({ button: pageInput.button, clickCount: pageInput.clickCount });
       return;
     }
     case "up": {
-      // The press opened a list in the viewer and never reached the page.
-      if (viewer.openDropdown !== undefined) return;
+      // The press opened a dropdown's list in the viewer and never reached the page.
+      if (!viewer.heldButtons.delete(pageInput.button)) return;
       const point = pointOnPage(viewer, pageInput);
       viewer.lastPressAtMs = Date.now();
       await page.mouse.move(point.x, point.y);
       await page.mouse.up({ button: pageInput.button, clickCount: pageInput.clickCount });
       notePointerAt(page, point);
-      await releaseKeys(viewer);
+      if (viewer.heldButtons.size === 0) await releaseHeld(viewer);
       return;
     }
     case "wheel": {
@@ -307,9 +345,20 @@ async function holdKey(viewer: Viewer, key: string): Promise<void> {
   await viewer.tab.page.keyboard.down(key);
 }
 
-async function releaseKeys(viewer: Viewer): Promise<void> {
-  for (const key of viewer.heldKeys) await viewer.tab.page.keyboard.up(key);
+async function releaseHeld(viewer: Viewer): Promise<void> {
+  const { mouse, keyboard } = viewer.tab.page;
+  for (const button of viewer.heldButtons) await mouse.up({ button });
+  viewer.heldButtons.clear();
+  for (const key of viewer.heldKeys) await keyboard.up(key);
   viewer.heldKeys.clear();
+  viewer.isReleaseDue = false;
+}
+
+function idOf(dialog: Dialog): number {
+  const known = dialogIds.get(dialog);
+  if (known !== undefined) return known;
+  dialogIds.set(dialog, ++lastDialogId);
+  return lastDialogId;
 }
 
 const isMac = process.platform === "darwin";
@@ -353,8 +402,6 @@ function isPointerAt(page: Page, point: ViewportPoint): boolean {
 // Chrome draws a dropdown's open list in a window of its own, which no picture of the page has. The viewer draws
 // it instead. In a frame or a shadow root the press goes to the page, and arrow keys and Enter still pick.
 async function offerChoices(viewer: Viewer, point: ViewportPoint): Promise<boolean> {
-  await viewer.openDropdown?.dispose().catch(() => {});
-  viewer.openDropdown = undefined;
   const { page } = viewer.tab;
   const handle = await page.evaluateHandle(
     ({ x, y }) => {
@@ -505,6 +552,9 @@ class TabCast {
   #lastSeenAtMs = 0;
   #stillTimer: NodeJS.Timeout | undefined;
   #scaledFramesUntilMs = 0;
+  #lastStill: string | undefined;
+  #strayFramesDue = 0;
+  #watchChange: Promise<void> = Promise.resolve();
 
   constructor(tab: Tab, publish: (update: TabUpdate) => void, log: (line: string) => void) {
     this.#tab = tab;
@@ -533,7 +583,13 @@ class TabCast {
       // Taking the sharp picture makes Chrome send the last moving one again.
       if (data === this.#lastPicture) return;
       this.#lastPicture = data;
-      this.#offer(data);
+      // The sharp picture also makes Chrome stream the page up to twice more, slightly different and less sharp. The next
+      // sharp picture shows the same or, if the page did change, the change.
+      if (this.#strayFramesDue > 0 && Date.now() < this.#scaledFramesUntilMs) this.#strayFramesDue -= 1;
+      else {
+        this.#lastStill = undefined;
+        this.#offer(data);
+      }
       clearTimeout(this.#stillTimer);
       this.#stillTimer = setTimeout(() => void this.#publishStill(), stillAfterMs);
     });
@@ -555,11 +611,18 @@ class TabCast {
     this.#offer(held);
   }
 
-  async setWatching(isWatching: boolean): Promise<void> {
+  // One change at a time: two that overlap could leave the pictures on for a viewer nobody looks at.
+  setWatching(isWatching: boolean): Promise<void> {
+    this.#watchChange = this.#watchChange.then(() => this.#changeWatching(isWatching)).catch(() => {});
+    return this.#watchChange;
+  }
+
+  async #changeWatching(isWatching: boolean): Promise<void> {
     this.#isWatching = isWatching;
     this.#unseenCount = 0;
     this.#heldPicture = undefined;
     this.#lastPicture = undefined;
+    this.#lastStill = undefined;
     clearTimeout(this.#stillTimer);
     this.#encoder?.startOver();
     await this.#cdp?.send("Page.stopScreencast").catch(() => {});
@@ -579,18 +642,20 @@ class TabCast {
             width: this.#size.widthPx,
             height: this.#size.heightPx,
           }),
-        (reason) => {
-          if (this.#encoder === undefined) return;
-          this.#log(`${this.#tab.id} video stopped, whole pictures from here: ${reason}`);
-          void this.#encoder.close();
-          this.#encoder = undefined;
-          this.#unseenCount = 0;
-        },
+        (reason) => this.#goOnWithoutVideo(reason),
       );
     } catch (err) {
       await page.close();
       throw err;
     }
+  }
+
+  #goOnWithoutVideo(reason: string): void {
+    if (this.#encoder === undefined || this.#isStopped) return;
+    this.#log(`${this.#tab.id} video stopped, whole pictures from here: ${reason}`);
+    void this.#encoder.close();
+    this.#encoder = undefined;
+    this.#unseenCount = 0;
   }
 
   async #startScreencast(): Promise<void> {
@@ -609,6 +674,7 @@ class TabCast {
   }
 
   #offer(picture: string): void {
+    this.#heldPicture = undefined;
     if (this.#isStopped || !this.#isWatching) return;
     // An encoder may skip a picture, whose answer then never comes.
     if (this.#unseenCount > 0 && Date.now() - this.#lastSeenAtMs > seenAnswerTimeoutMs) this.#unseenCount = 0;
@@ -621,7 +687,7 @@ class TabCast {
     this.#unseenCount += 1;
     if (encoder === undefined)
       this.#publish({ kind: "picture", dataBase64: picture, width: this.#size.widthPx, height: this.#size.heightPx });
-    else void encoder.encode(picture).catch(() => {});
+    else void encoder.encode(picture).catch((err: unknown) => this.#goOnWithoutVideo(String(err)));
   }
 
   // A page at rest is where a person reads, so it comes once with twice the detail.
@@ -630,6 +696,7 @@ class TabCast {
     const moving = this.#lastPicture;
     const { widthPx, heightPx } = this.#size;
     this.#scaledFramesUntilMs = Number.POSITIVE_INFINITY;
+    this.#strayFramesDue = 2;
     try {
       const { cssVisualViewport } = await this.#cdp.send("Page.getLayoutMetrics");
       const { data } = await settleWithin(
@@ -649,6 +716,9 @@ class TabCast {
       );
       // The page moved on while Chrome drew this one.
       if (this.#isStopped || !this.#isWatching || this.#lastPicture !== moving) return;
+      if (data === this.#lastStill) return;
+      this.#lastStill = data;
+      this.#heldPicture = undefined;
       this.#unseenCount += 1;
       this.#publish({ kind: "picture", dataBase64: data, width: widthPx, height: heightPx });
     } catch {

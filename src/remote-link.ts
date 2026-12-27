@@ -13,8 +13,10 @@ const listTimeoutMs = 15_000;
 // A list alone keeps the connection this long, so picking a tab from it does not connect again.
 const unusedCloseMs = 60_000;
 
-// A login shell, because ssh runs a command with a short PATH that often lacks patchrome and node.
-const remoteCommand = `exec "\${SHELL:-/bin/sh}" -lc 'PATH="$PATH:$HOME/.local/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin"; exec patchrome __remote'`;
+// A login shell, because ssh runs a command with a short PATH that often lacks patchrome and node. The outer sh is
+// for an account whose own shell, such as fish, does not read this syntax.
+const startPatchrome = String.raw`exec env PATH=\"\$PATH:\$HOME/.local/bin:\$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin\" patchrome __remote`;
+const remoteCommand = `exec sh -c 'exec "\${SHELL:-/bin/sh}" -lc "${startPatchrome}"'`;
 
 export interface ViewListener {
   onUpdate(update: TabUpdate): void;
@@ -27,6 +29,8 @@ export class RemoteLink {
   readonly #machine: string;
   readonly #env: NodeJS.ProcessEnv;
   #ssh: ChildProcessWithoutNullStreams | undefined;
+  #isGreeted = false;
+  #end: ((why: string) => void) | undefined;
   #connecting: Promise<void> | undefined;
   #lists = new Map<number, { resolve: (list: RemoteList) => void; reject: (err: Error) => void }>();
   #views = new Map<string, ViewListener>();
@@ -39,7 +43,7 @@ export class RemoteLink {
   }
 
   get isConnected(): boolean {
-    return this.#ssh !== undefined;
+    return this.#isGreeted;
   }
 
   async listTabs(): Promise<RemoteList> {
@@ -88,7 +92,7 @@ export class RemoteLink {
 
   close(): void {
     clearTimeout(this.#unusedTimer);
-    this.#ssh?.kill();
+    this.#end?.(`The connection to ${this.#machine} was closed.`);
   }
 
   #closeOnceUnused(): void {
@@ -128,27 +132,27 @@ export class RemoteLink {
       );
       this.#ssh = ssh;
       let complaint = "";
-      let hasAnswered = false;
-      const timer = setTimeout(() => ssh.kill(), connectTimeoutMs);
+      const timer = setTimeout(() => end(`${this.#machine} did not answer`), connectTimeoutMs);
       ssh.stderr.on("data", (chunk: Buffer) => {
         complaint = `${complaint}${chunk.toString()}`.slice(-2_000);
       });
       ssh.stdin.on("error", () => {});
       createInterface({ input: ssh.stdout }).on("line", (line) => {
-        const isGreeting = this.#hear(line, (problem) => {
+        this.#hear(line, (problem) => {
+          if (problem !== undefined) return end(problem);
           clearTimeout(timer);
-          hasAnswered = true;
-          if (problem === undefined) return resolve();
-          reject(new Error(problem));
-          ssh.kill();
+          this.#isGreeted = true;
+          resolve();
         });
-        if (isGreeting) complaint = "";
       });
       const end = (why: string) => {
         if (this.#ssh !== ssh) return;
         clearTimeout(timer);
         this.#ssh = undefined;
+        this.#end = undefined;
+        this.#isGreeted = false;
         this.#connecting = undefined;
+        ssh.kill();
         reject(new Error(why));
         for (const { reject: fail } of this.#lists.values()) fail(new Error(why));
         this.#lists.clear();
@@ -156,24 +160,25 @@ export class RemoteLink {
         this.#views.clear();
         for (const view of views) view.onEnded(why);
       };
+      this.#end = end;
       ssh.on("error", (err) => end(`ssh did not start: ${err.message}`));
       ssh.on("close", () =>
-        end(hasAnswered ? `The connection to ${this.#machine} ended.` : whyNoAnswer(this.#machine, complaint)),
+        end(this.#isGreeted ? `The connection to ${this.#machine} ended.` : whyNoAnswer(this.#machine, complaint)),
       );
     });
     return this.#connecting;
   }
 
-  // Returns whether the line was the greeting. A login shell may print lines of its own before it.
-  #hear(line: string, greeted: (problem: string | undefined) => void): boolean {
+  // A login shell may print lines of its own before the greeting.
+  #hear(line: string, greeted: (problem: string | undefined) => void): void {
     let raw: unknown;
     try {
       raw = JSON.parse(line);
     } catch {
-      return false;
+      return;
     }
     const parsed = answerFromRemoteSchema.safeParse(raw);
-    if (!parsed.success) return false;
+    if (!parsed.success) return;
     const answer = parsed.data;
     switch (answer.kind) {
       case "patchrome-remote":
@@ -182,20 +187,20 @@ export class RemoteLink {
             ? undefined
             : `${this.#machine} has patchrome ${answer.version}, which speaks another version. Update patchrome on both machines.`,
         );
-        return true;
+        return;
       case "list":
         this.#lists.get(answer.id)?.resolve({ tabs: answer.tabs, notes: answer.notes });
         this.#lists.delete(answer.id);
-        return false;
+        return;
       case "update":
         this.#views.get(answer.viewId)?.onUpdate(answer.update);
-        return false;
+        return;
       case "ended": {
         const view = this.#views.get(answer.viewId);
         this.#views.delete(answer.viewId);
         view?.onEnded(answer.reason);
         this.#closeOnceUnused();
-        return false;
+        return;
       }
     }
   }
@@ -207,7 +212,7 @@ export interface RemoteList {
 }
 
 function whyNoAnswer(machine: string, complaint: string): string {
-  if (/patchrome: (?:command )?not found|exec: patchrome/.test(complaint))
+  if (/patchrome.?: (?:command )?(?:not found|No such file)/.test(complaint))
     return `${machine} has no patchrome. Install it there with: npm install -g patchrome`;
   if (/unknown command|usage: patchrome/.test(complaint))
     return `${machine} has an older patchrome. Update it there with: npm install -g patchrome@latest`;

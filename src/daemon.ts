@@ -363,7 +363,7 @@ export async function runDaemon(
   const resetIdleTimer = () => {
     clearTimeout(idleTimer);
     // A request can arrive while startup is still awaiting after listen, before startup arms the timer.
-    if (inFlightRequests > 0 || handoffs.isAnyWaiting() || remoteTabs.isAnyOpen()) return;
+    if (inFlightRequests > 0 || handoffs.isAnyWaiting() || remoteTabs.isAnyConnected()) return;
     idleTimer = setTimeout(() => void shutdown(`idle for ${idleMs} ms`), idleMs);
   };
 
@@ -373,7 +373,7 @@ export async function runDaemon(
     remotesPath: remotesPathFrom(env),
     env,
     log,
-    onAllClosed: resetIdleTimer,
+    onUsed: resetIdleTimer,
   });
 
   const pointerLook = pointerLookFrom(process.env);

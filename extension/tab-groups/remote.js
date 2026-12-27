@@ -118,4 +118,7 @@ async function showMachines(connectTo) {
   await sections.find(({ name }) => name === connectTo)?.showTabs();
 }
 
-void showMachines();
+showMachines().catch((error) => {
+  addError.textContent = error.message;
+  addError.hidden = false;
+});

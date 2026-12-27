@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { currentBuildId } from "./build-id.ts";
 import { DaemonConnection, type CommandRequest } from "./client.ts";
+import { settleWithin } from "./deadline.ts";
 import { cacheRoot, isSocketListening, isValidName, profilePaths } from "./paths.ts";
 import type { CommandArgs, CommandName, DaemonResponse } from "./protocol.ts";
 import {
@@ -18,7 +19,9 @@ import {
 // reaches the daemons that already run here, and never starts one: looking must not open a Chrome.
 
 const viewTimeoutMs = 7 * 24 * 60 * 60 * 1000;
-const questionTimeoutMs = 10_000;
+const inputTimeoutMs = 10_000;
+// Shorter than the asking side waits, so one stuck profile does not hide the tabs of the others.
+const listTimeoutMs = 5_000;
 
 interface View {
   connection: DaemonConnection;
@@ -35,12 +38,20 @@ export async function serveRemote(input: Readable, output: Writable, env: NodeJS
     version: currentBuildId(env).split("+")[0] ?? "",
   });
   for await (const line of createInterface({ input })) {
-    const request = requestToRemoteSchema.safeParse(JSON.parse(line));
+    const request = requestToRemoteSchema.safeParse(parsedLine(line));
     // A newer patchrome may ask for something this one does not know.
     if (!request.success) continue;
     answerRequest(request.data, views, say, env);
   }
   for (const { connection } of views.values()) connection.close();
+}
+
+function parsedLine(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
 }
 
 function answerRequest(
@@ -81,7 +92,7 @@ function answerRequest(
       const view = views.get(request.viewId);
       const args = { viewId: request.viewId, inputJson: JSON.stringify(request.input) };
       // A click on a page that just closed is no news: the view says so itself.
-      view?.connection.request(daemonRequest(view.session, "remote-input", args, questionTimeoutMs)).catch(() => {});
+      view?.connection.request(daemonRequest(view.session, "remote-input", args, inputTimeoutMs)).catch(() => {});
       return;
     }
     case "close": {
@@ -103,7 +114,11 @@ async function listTabs(env: NodeJS.ProcessEnv): Promise<{ tabs: RemoteTab[]; no
       if (!(await isSocketListening(profilePaths(profile, env).socketPath))) return;
       const connection = new DaemonConnection(profile, env);
       try {
-        const response = await connection.request(daemonRequest("remote-list", "remote-tabs", {}, questionTimeoutMs));
+        const response = await settleWithin(
+          connection.request(daemonRequest("remote-list", "remote-tabs", {}, listTimeoutMs)),
+          listTimeoutMs,
+          () => new Error("its patchrome did not answer"),
+        );
         if (response.ok) tabs.push(...tabsIn(response, profile));
         else if (response.error.code === "daemon_outdated")
           notes.push(`Profile ${profile} still runs an older patchrome. It updates when an agent uses it next.`);

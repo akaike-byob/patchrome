@@ -142,10 +142,10 @@ export class Handoffs {
   }
 
   // The person answered from another machine, so the window that asks here has nothing left to ask.
-  answerFor(session: string, answer: HandoffAnswer): void {
+  answerFor(session: string, tabId: string, answer: HandoffAnswer): void {
     const handoff = this.#bySession.get(session);
-    if (handoff === undefined) return;
-    const { tabId, startedAtMs, window } = handoff;
+    if (handoff?.tabId !== tabId) return;
+    const { startedAtMs, window } = handoff;
     this.#settle(session, handoff, { kind: "answered", tabId, answer, waitedMs: Date.now() - startedAtMs });
     void window?.close().catch(() => {});
   }
