@@ -15,7 +15,6 @@ import {
 } from "patchright";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { settleWithin } from "./deadline.ts";
-import { keepFocusDuring } from "./focus.ts";
 import { CommandError } from "./protocol.ts";
 import type { HostPlatform } from "./host-platform.ts";
 import { readOriginStorageInPage, type OriginStorage } from "./origin-storage.ts";
@@ -109,9 +108,6 @@ export type ProxyFailure =
   | { kind: "proxy_error"; error: string; detail: string; atMs: number };
 
 const pageOpenTimeoutMs = 15_000;
-// Chrome activates 400-800ms into launch, before launch resolves. A longer grace sends the user's own
-// Dock clicks on Chrome back to the previous app.
-const focusGraceMs = 500;
 const devToolsPortWaitMs = 10_000;
 const extensionWorkerWaitMs = 10_000;
 const ungroupTimeoutMs = 2_000;
@@ -181,7 +177,7 @@ export class PatchrightEngine implements BrowserEngine {
     await rm(downloadsDir, { recursive: true, force: true });
     await mkdir(downloadsDir, { recursive: true });
     this.#downloadsDir = downloadsDir;
-    const launched = chromium.launchPersistentContext(userDataDir, {
+    const context = await chromium.launchPersistentContext(userDataDir, {
       downloadsPath: downloadsDir,
       ...(await this.#chromeExecutable()),
       headless: this.#isHeadless,
@@ -195,7 +191,6 @@ export class PatchrightEngine implements BrowserEngine {
           : [`--ignore-certificate-errors-spki-list=${this.#trustedSpkiHashes.join(",")}`]),
       ],
     });
-    const context = this.#isHeadless ? await launched : await keepFocusDuring(launched, focusGraceMs);
     // Set before the steps below, so close() ends this Chrome when one of them fails.
     this.#context = context;
     context.on("close", () => {
