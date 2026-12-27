@@ -1,0 +1,386 @@
+// Shows one tab of patchrome on another machine and sends back what the person does in it. The daemon calls
+// patchromeStart once and patchromeShow for each piece of news, and hears this page through patchromeSend.
+
+const byId = (id) => document.getElementById(id);
+const stage = byId("stage");
+const canvas = byId("page");
+const keys = byId("keys");
+const address = byId("address");
+const choices = byId("choices");
+const context = canvas.getContext("2d");
+const isMac = navigator.platform.startsWith("Mac");
+
+const say = (message) => globalThis.patchromeSend(JSON.stringify(message));
+const send = (input) => say({ input });
+
+// --- Pictures
+
+// The remote page's size in its own pixels, which the canvas is laid out by whatever detail a picture has.
+let pageSize = { width: 1280, height: 800 };
+let decoder;
+let pictureNumber = 0;
+let lastDrawnNumber = 0;
+const decodingNumbers = [];
+
+function fitPage() {
+  const scale = Math.min(stage.clientWidth / pageSize.width, stage.clientHeight / pageSize.height);
+  const width = pageSize.width * scale;
+  const height = pageSize.height * scale;
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.style.left = `${(stage.clientWidth - width) / 2}px`;
+}
+new ResizeObserver(fitPage).observe(stage);
+
+// A sharp picture can finish decoding after the video that follows it, so an older one is never drawn over a newer.
+function draw(image, number, width, height) {
+  if (number > lastDrawnNumber) {
+    lastDrawnNumber = number;
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+    context.drawImage(image, 0, 0, width, height);
+    byId("ended").hidden = true;
+    canvas.classList.remove("lost");
+  }
+  image.close();
+  send({ input: "seen" });
+}
+
+function startDecoder(codec) {
+  if (decoder?.state === "configured") decoder.close();
+  decodingNumbers.length = 0;
+  decoder = new VideoDecoder({
+    output: (frame) => draw(frame, decodingNumbers.shift(), frame.displayWidth, frame.displayHeight),
+    // Coming back to the tab starts the video over from a whole picture.
+    error: () => send({ input: "watch", isWatching: true }),
+  });
+  decoder.configure({ codec, optimizeForLatency: true });
+}
+
+function notePageSize(width, height) {
+  if (pageSize.width === width && pageSize.height === height) return;
+  pageSize = { width, height };
+  fitPage();
+}
+
+function showVideo({ dataBase64, isKey, codec, width, height }) {
+  notePageSize(width, height);
+  const number = ++pictureNumber;
+  if (isKey) startDecoder(codec);
+  if (decoder?.state !== "configured") return send({ input: "seen" });
+  decodingNumbers.push(number);
+  decoder.decode(
+    new EncodedVideoChunk({
+      type: isKey ? "key" : "delta",
+      timestamp: number * 16_667,
+      data: Uint8Array.fromBase64(dataBase64),
+    }),
+  );
+}
+
+async function showPicture({ dataBase64, width, height }) {
+  const number = ++pictureNumber;
+  notePageSize(width, height);
+  const picture = await createImageBitmap(new Blob([Uint8Array.fromBase64(dataBase64)]));
+  draw(picture, number, picture.width, picture.height);
+}
+
+// --- News from the other machine
+
+let isAskingText = false;
+let shownDialogId;
+
+globalThis.patchromeShow = (news) => {
+  switch (news.kind) {
+    case "machine":
+      byId("machine").textContent = news.machine;
+      return;
+    case "video":
+      return showVideo(news);
+    case "picture":
+      return void showPicture(news);
+    case "state":
+      return showState(news);
+    case "cursor":
+      canvas.style.cursor = news.shape;
+      return;
+    case "copied":
+      return void navigator.clipboard
+        .writeText(news.text)
+        .catch(() => (byId("failure").textContent = "Copying failed. Click in this tab, then copy again."));
+    case "choices":
+      return showChoices(news);
+    case "ended":
+      byId("ended-reason").textContent = news.reason;
+      byId("reconnect").hidden = false;
+      byId("ended").hidden = false;
+      canvas.classList.add("lost");
+  }
+};
+
+function showState({ title, url, dialog, handoffReason, failure }) {
+  if (title !== "" || dialog === undefined) document.title = title || url;
+  if (document.activeElement !== address) address.value = url.startsWith("about:blank") ? "" : url;
+  byId("failure").textContent = failure ?? "";
+  byId("handoff").hidden = handoffReason === undefined;
+  byId("handoff-reason").textContent = handoffReason ?? "";
+  byId("ask").hidden = dialog === undefined;
+  if (dialog === undefined || dialog.id === shownDialogId) return;
+  shownDialogId = dialog.id;
+  isAskingText = dialog.type === "prompt";
+  byId("question").textContent = dialog.message || "The page asks you to confirm.";
+  byId("cancel").hidden = dialog.type === "alert";
+  byId("answer").hidden = !isAskingText;
+  byId("answer").value = "";
+  if (isAskingText) byId("answer").focus();
+}
+
+function showChoices({ choices: options, left, top, width }) {
+  const place = canvas.getBoundingClientRect();
+  const around = stage.getBoundingClientRect();
+  choices.replaceChildren(
+    ...options.map(({ label, isDisabled, isChosen }) => {
+      const option = new Option(label, "", isChosen, isChosen);
+      option.disabled = isDisabled;
+      return option;
+    }),
+  );
+  // A size of 1 would make it a closed dropdown again.
+  choices.size = Math.max(2, Math.min(options.length, 12));
+  choices.style.minWidth = `${width * place.width}px`;
+  choices.hidden = false;
+  const topPx = place.top - around.top + top * place.height;
+  choices.style.left = `${place.left - around.left + left * place.width}px`;
+  choices.style.top = `${Math.max(0, Math.min(topPx, around.height - choices.offsetHeight))}px`;
+  choices.focus();
+}
+
+function choose() {
+  if (choices.hidden || choices.selectedIndex < 0) return;
+  send({ input: "choose", index: choices.selectedIndex });
+  hideChoices();
+}
+
+function hideChoices() {
+  choices.hidden = true;
+  keys.focus({ preventScroll: true });
+}
+
+choices.addEventListener("click", choose);
+choices.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") choose();
+  if (event.key === "Escape" || event.key === "Tab") hideChoices();
+  event.stopPropagation();
+});
+choices.addEventListener("blur", () => {
+  choices.hidden = true;
+});
+
+// --- Mouse
+
+const buttons = ["left", "middle", "right"];
+let waitingMove;
+let waitingWheel;
+
+function placeOf(event) {
+  const { left, top, width, height } = canvas.getBoundingClientRect();
+  const share = (value) => Math.min(1, Math.max(0, value));
+  return { x: share((event.clientX - left) / width), y: share((event.clientY - top) / height) };
+}
+
+function heldIn(event) {
+  return [
+    ...(event.shiftKey ? ["Shift"] : []),
+    ...(event.ctrlKey ? ["Control"] : []),
+    ...(event.altKey ? ["Alt"] : []),
+    ...(event.metaKey ? ["Meta"] : []),
+  ];
+}
+
+// A mouse reports far more often than a screen draws, so each drawn frame sends one move and one turn of the wheel.
+function sendWaiting() {
+  if (waitingMove !== undefined) send({ input: "move", ...waitingMove });
+  if (waitingWheel !== undefined) send({ input: "wheel", ...waitingWheel });
+  waitingMove = undefined;
+  waitingWheel = undefined;
+}
+
+function sendOnNextFrame() {
+  if (waitingMove === undefined && waitingWheel === undefined) requestAnimationFrame(sendWaiting);
+}
+
+canvas.addEventListener("pointermove", (event) => {
+  sendOnNextFrame();
+  waitingMove = placeOf(event);
+});
+
+let heldButton;
+
+function sendPress(input, event) {
+  // A cancelled press names no button.
+  const button = buttons[event.button] ?? heldButton;
+  heldButton = input === "down" ? button : undefined;
+  if (button === undefined) return;
+  sendWaiting();
+  send({ input, ...placeOf(event), button, clickCount: Math.min(3, Math.max(1, clickCount)), held: heldIn(event) });
+}
+
+// Pointer events carry no click count, so presses close together in time and place are counted here.
+let clickCount = 1;
+let lastPress = { atMs: 0, x: 0, y: 0 };
+canvas.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  keys.focus({ preventScroll: true });
+  const isRepeat =
+    event.timeStamp - lastPress.atMs < 500 && Math.hypot(event.clientX - lastPress.x, event.clientY - lastPress.y) < 5;
+  clickCount = isRepeat ? (clickCount % 3) + 1 : 1;
+  lastPress = { atMs: event.timeStamp, x: event.clientX, y: event.clientY };
+  canvas.setPointerCapture(event.pointerId);
+  sendPress("down", event);
+});
+canvas.addEventListener("pointerup", (event) => sendPress("up", event));
+canvas.addEventListener("pointercancel", (event) => sendPress("up", event));
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+const pxPerLine = 40;
+canvas.addEventListener(
+  "wheel",
+  (event) => {
+    // Pinching to zoom arrives as a wheel with Control held, and zooms this tab.
+    if (event.ctrlKey) return;
+    event.preventDefault();
+    sendOnNextFrame();
+    const unitPx = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? pxPerLine : 1;
+    waitingWheel = {
+      ...placeOf(event),
+      deltaXPx: (waitingWheel?.deltaXPx ?? 0) + event.deltaX * unitPx,
+      deltaYPx: (waitingWheel?.deltaYPx ?? 0) + event.deltaY * unitPx,
+    };
+  },
+  { passive: false },
+);
+
+// --- Keys
+
+const longestPaste = 1_000_000;
+const modifierKeys = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "AltGraph", "NumLock"]);
+// Zoom, printing, switching tabs and the like stay with this Chrome, and paste arrives as an event of its own.
+const ownShortcuts = new Set("vwtnqfp+-=0123456789");
+
+function runShortcut(key) {
+  switch (key) {
+    case "c":
+      send({ input: "copy", isCut: false });
+      return true;
+    case "x":
+      send({ input: "copy", isCut: true });
+      return true;
+    case "l":
+      address.focus();
+      address.select();
+      return true;
+    case "r":
+      send({ input: "reload" });
+      return true;
+    case "[":
+      send({ input: "back" });
+      return true;
+    case "]":
+      send({ input: "forward" });
+      return true;
+    default:
+      return false;
+  }
+}
+
+keys.addEventListener("keydown", (event) => {
+  // An input method is still building the character; compositionend brings it.
+  if (event.isComposing || ["Dead", "Process", "Unidentified"].includes(event.key) || modifierKeys.has(event.key))
+    return;
+  const isShortcut = (isMac ? event.metaKey : event.ctrlKey) && !event.altKey;
+  const key = event.key.toLowerCase();
+  if (isShortcut && ownShortcuts.has(key)) return;
+  event.preventDefault();
+  if (isShortcut && !event.shiftKey && runShortcut(key)) return;
+  const isCharacter = /^.$/su.test(event.key);
+  const isTyped = !event.ctrlKey && !event.metaKey && (!event.altKey || isMac);
+  if (isCharacter && (isTyped || event.getModifierState("AltGraph"))) send({ input: "text", text: event.key });
+  else send({ input: "key", key: event.key, held: heldIn(event), isFromMac: isMac });
+});
+
+function sendTyped() {
+  if (keys.value !== "") send({ input: "text", text: keys.value });
+  keys.value = "";
+}
+keys.addEventListener("compositionend", () => setTimeout(sendTyped));
+// Dictation and the emoji picker put text in without a key.
+keys.addEventListener("input", (event) => {
+  if (!event.isComposing) sendTyped();
+});
+keys.addEventListener("paste", (event) => {
+  event.preventDefault();
+  const text = event.clipboardData.getData("text/plain");
+  if (text.length > longestPaste) byId("failure").textContent = "This text is too long to paste here.";
+  else if (text !== "") send({ input: "text", text });
+});
+
+// --- The bars
+
+byId("toolbar").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (address.value.trim() === "") return;
+  send({ input: "goto", address: address.value.trim() });
+  keys.focus({ preventScroll: true });
+});
+for (const input of ["back", "forward", "reload"]) byId(input).addEventListener("click", () => send({ input }));
+byId("ask").addEventListener("submit", (event) => {
+  event.preventDefault();
+  answerDialog(true);
+});
+byId("cancel").addEventListener("click", () => answerDialog(false));
+
+function answerDialog(isAccepted) {
+  send({
+    input: "answer-dialog",
+    dialogId: shownDialogId,
+    isAccepted,
+    ...(isAccepted && isAskingText ? { text: byId("answer").value } : {}),
+  });
+  byId("ask").hidden = true;
+  keys.focus({ preventScroll: true });
+}
+
+byId("handoff-done").addEventListener("click", () => send({ input: "answer-handoff", answer: "done" }));
+byId("handoff-declined").addEventListener("click", () => send({ input: "answer-handoff", answer: "declined" }));
+byId("reconnect").addEventListener("click", () => {
+  byId("ended-reason").textContent = "Connecting";
+  byId("reconnect").hidden = true;
+  say({ viewer: "reconnect" });
+});
+
+// --- Start
+
+globalThis.patchromeStart = () => {
+  keys.focus({ preventScroll: true });
+  say({ viewer: "ready" });
+};
+// The daemon starts the page the first time. After a reload the page starts itself.
+if (globalThis.patchromeSend !== undefined) globalThis.patchromeStart();
+
+// Patchright makes every page believe it is visible, so the tab strip says whether anyone looks at this one.
+void chrome.tabs.getCurrent().then((viewerTab) => {
+  const { id } = viewerTab;
+  let { windowId } = viewerTab;
+  let isWatching = true;
+  // Dragged into another window, the tab is the one in front there.
+  chrome.tabs.onAttached.addListener((tabId, { newWindowId }) => {
+    if (tabId !== id) return;
+    windowId = newWindowId;
+    isWatching = true;
+    send({ input: "watch", isWatching });
+  });
+  chrome.tabs.onActivated.addListener((activated) => {
+    if (activated.windowId !== windowId || (activated.tabId === id) === isWatching) return;
+    isWatching = activated.tabId === id;
+    send({ input: "watch", isWatching });
+  });
+});

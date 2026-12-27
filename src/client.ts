@@ -44,6 +44,9 @@ export interface CommandRequest {
   // The words the caller typed, which the daemon keeps in the session's history.
   argv: string[];
   shouldStartDaemon: boolean;
+  // Leaves a daemon that is of an older build or does not answer running. Looking at its tabs is no reason to end
+  // every session's commands.
+  shouldKeepDaemon?: boolean;
   onStream?: (stream: DaemonStreamLine["stream"]) => void;
 }
 
@@ -86,7 +89,7 @@ export class DaemonConnection {
 
   async #requestOnce(request: CommandRequest): Promise<DaemonResponse> {
     const response = await this.#send(request);
-    if (response.ok || response.error.code !== "daemon_outdated") return response;
+    if (response.ok || response.error.code !== "daemon_outdated" || request.shouldKeepDaemon === true) return response;
     // Requests in flight together share one replacement.
     this.#replacingDaemon ??= this.#replaceOutdatedDaemon(request.session).finally(() => {
       this.#replacingDaemon = undefined;
@@ -168,6 +171,7 @@ export class DaemonConnection {
         this.#pending.delete(id);
         this.#unrefWhenIdle(socket);
         const message = `daemon did not answer within ${deadlineMs} ms`;
+        if (request.shouldKeepDaemon === true) return reject(new CommandError("daemon_unreachable", message));
         void this.#endUnansweringDaemon(request.session).then(
           (endedPid) =>
             reject(

@@ -8,6 +8,7 @@ import { currentBuildId, isNewerBuild } from "./build-id.ts";
 import { CopyGuard, type HostPrompts } from "./copy-guard.ts";
 import { pointerLookFrom, pointerLooks } from "./pointer-mark.ts";
 import { settleWithin } from "./deadline.ts";
+import { RemoteTabs } from "./remote-tabs.ts";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { detectHostPlatform } from "./host-platform.ts";
 import { hostPromptsFor } from "./host-prompts.ts";
@@ -31,6 +32,7 @@ import {
   isTestHeadlessFrom,
   profilePaths,
   removeSocketFile,
+  remotesPathFrom,
   restrictSocketFileToOwner,
   sessionFolderName,
 } from "./paths.ts";
@@ -262,6 +264,7 @@ export async function runDaemon(
     clearTimeout(healthTimer);
     clearInterval(parkTimer);
     focusGuard.stop();
+    remoteTabs.stop();
     await stopListening();
     // Closing Chrome closes every page, which would save empty sessions over the ones to restore.
     await saveSessionsNow();
@@ -360,9 +363,18 @@ export async function runDaemon(
   const resetIdleTimer = () => {
     clearTimeout(idleTimer);
     // A request can arrive while startup is still awaiting after listen, before startup arms the timer.
-    if (inFlightRequests > 0 || handoffs.isAnyWaiting()) return;
+    if (inFlightRequests > 0 || handoffs.isAnyWaiting() || remoteTabs.isAnyConnected()) return;
     idleTimer = setTimeout(() => void shutdown(`idle for ${idleMs} ms`), idleMs);
   };
+
+  // Tabs of other machines, which a person opens from the button in this Chrome.
+  const remoteTabs = new RemoteTabs({
+    engine,
+    remotesPath: remotesPathFrom(env),
+    env,
+    log,
+    onUsed: resetIdleTimer,
+  });
 
   const pointerLook = pointerLookFrom(process.env);
   if (pointerLook === undefined)
@@ -504,6 +516,7 @@ export async function runDaemon(
       throw chromeLaunchError(err, displays);
     }
     await proxy.applyToChrome();
+    remoteTabs.listen();
   }
 
   // A connection carries one request from the CLI, or many from `pipe` and the library.
@@ -534,7 +547,11 @@ export async function runDaemon(
   // A follow runs until its timeout or until the client disconnects, and outside the session queue, so
   // the same session can keep browsing while it streams.
   function isStreaming(request: DaemonRequest): boolean {
-    return (request.command === "console" && request.args.follow === true) || request.command === "watch";
+    return (
+      (request.command === "console" && request.args.follow === true) ||
+      request.command === "watch" ||
+      request.command === "remote-view"
+    );
   }
 
   // Returns a note for the agent when the tabs come back from parking, since each page has reloaded.
@@ -595,8 +612,10 @@ export async function runDaemon(
 
     // status and stop skip the queue too, so a command stuck in a session can still be inspected and ended.
     const isDaemonCommand = request.command === "daemon-status" || request.command === "daemon-stop";
-    if (!isDaemonCommand) lastCommandAtMs.set(request.session, Date.now());
-    if (isStreaming(request) || isDaemonCommand) {
+    if (!isDaemonCommand && request.command !== "remote-tabs") lastCommandAtMs.set(request.session, Date.now());
+    // A person on another machine must be able to click while an agent's command waits on the page.
+    const isFromAnotherMachine = request.command === "remote-tabs" || request.command === "remote-input";
+    if (isStreaming(request) || isDaemonCommand || isFromAnotherMachine) {
       if (isStreaming(request))
         streamingSessions.set(request.session, (streamingSessions.get(request.session) ?? 0) + 1);
       try {

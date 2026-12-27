@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Cookie, Dialog, Download, FileChooser, Locator, Page } from "patchright";
 import type { FocusGuard } from "./focus.ts";
+import { applyViewerInput, describeRemoteTabs, streamTab } from "./tab-stream.ts";
 import { inspectChallenges, waitForPersonToSolve } from "./challenges.ts";
 import {
   copySiteLoginStorage,
@@ -622,6 +623,14 @@ async function answerCommand(ctx: CommandContext, call: CommandCall): Promise<Co
     }
     case "handoff":
       return handOff(ctx, call);
+    case "remote-tabs":
+      return describeRemoteTabs(ctx.registry, ctx.handoffs);
+    case "remote-view":
+      return streamTab({ ...ctx, ...call });
+    case "remote-input":
+      return applyViewerInput(args, ctx.handoffs, (tab, url, navigationTimeoutMs) =>
+        navigate(tab, url, "domcontentloaded", navigationTimeoutMs, ctx.proxy),
+      );
     case "press": {
       const tab = ctx.registry.currentTab(session);
       const key = requiredString(args, "key");

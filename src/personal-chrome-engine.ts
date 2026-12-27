@@ -250,6 +250,21 @@ export class PersonalChromeEngine implements BrowserEngine {
     return this.#requireContext().newCDPSession(page);
   }
 
+  // The person's own Chrome gets no hidden pages and no viewer tabs, so its tabs are sent as whole pictures.
+  async openVideoPage(): Promise<undefined> {
+    return undefined;
+  }
+
+  nextRemoteListRequest(): Promise<never> {
+    return new Promise(() => {});
+  }
+
+  async answerRemoteList(): Promise<void> {}
+
+  async openViewerPage(): Promise<Page> {
+    throw unsupported("a viewer tab", "it opens in patchrome's own Chrome");
+  }
+
   async startTrace(): Promise<void> {
     throw unsupported("tracing", "it needs a debug profile");
   }

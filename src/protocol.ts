@@ -91,10 +91,13 @@ export const commandNames = [
   "proxy-test",
   "proxy-clear",
 ] as const;
-export type CommandName = (typeof commandNames)[number];
+
+// A patchrome on another machine sends these through `patchrome __remote`; no CLI verb does.
+export const remoteCommandNames = ["remote-tabs", "remote-view", "remote-input"] as const;
+export type CommandName = (typeof commandNames | typeof remoteCommandNames)[number];
 
 export function isCommandName(value: string): value is CommandName {
-  return (commandNames as readonly string[]).includes(value);
+  return [...commandNames, ...remoteCommandNames].some((name) => name === value);
 }
 
 export type CommandArgs = Record<string, string | number | boolean | string[] | undefined>;

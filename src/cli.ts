@@ -1192,6 +1192,11 @@ async function main(argv: string[]): Promise<number> {
     return new Promise(() => {});
   }
   if (argv[0] === "__daemon-endpoint") return answerDaemonEndpoint(argv);
+  if (argv[0] === "__remote") {
+    const { serveRemote } = await import("./remote-serve.ts");
+    await serveRemote(process.stdin, process.stdout, process.env);
+    return 0;
+  }
 
   const answer = helpOrVersion(argv);
   if (answer !== undefined) {

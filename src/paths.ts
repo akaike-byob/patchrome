@@ -29,6 +29,11 @@ export function auditLogPathFrom(env: NodeJS.ProcessEnv = process.env): string {
   return join(cacheRoot(env), "copy-audit.jsonl");
 }
 
+// The machines a person added to the button in patchrome's Chrome, for every profile.
+export function remotesPathFrom(env: NodeJS.ProcessEnv = process.env): string {
+  return join(cacheRoot(env), "remotes.json");
+}
+
 // macOS names the app asking for Touch ID, so the approval prompt runs from a patchrome.app built here.
 export function approvalBundlesDirFrom(env: NodeJS.ProcessEnv = process.env): string {
   return join(cacheRoot(env), "approval-app");

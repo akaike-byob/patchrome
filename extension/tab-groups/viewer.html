@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Connecting</title>
+    <link rel="icon" href="icons/icon-32.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bar: light-dark(#eaf0fd, #1e2a45);
+        --text: light-dark(#1b1d22, #eceef2);
+        --muted: light-dark(#5d6370, #a3a9b6);
+        --field: light-dark(#ffffff, #151b2b);
+        --line: light-dark(#c9d5f0, #35456b);
+        --accent: light-dark(#2a5bd7, #7ea0f5);
+        --on-accent: light-dark(#ffffff, #10182b);
+        --around: light-dark(#e9ebef, #15161a);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        margin: 0;
+        overflow: hidden;
+        font:
+          13px/1.4 system-ui,
+          sans-serif;
+        background: var(--around);
+        color: var(--text);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        flex: none;
+        padding: 5px 9px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: none;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--line);
+      }
+      button.primary {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--line);
+        background: var(--bar);
+      }
+      #machine {
+        margin-right: 4px;
+        font-weight: 700;
+      }
+      #address {
+        flex: 1;
+        min-width: 0;
+        padding: 5px 12px;
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        background: var(--field);
+      }
+      #failure {
+        color: light-dark(#b3261e, #ff9a92);
+      }
+      #ask p {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      #answer {
+        flex: 1;
+        min-width: 80px;
+        padding: 5px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--field);
+      }
+      #stage {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+      #page {
+        position: absolute;
+        background: #fff;
+      }
+      #page.lost {
+        filter: grayscale(1);
+        opacity: 0.4;
+      }
+      #keys {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        border: 0;
+        opacity: 0;
+        resize: none;
+        outline: none;
+      }
+      #choices {
+        position: absolute;
+        z-index: 1;
+        max-width: 100%;
+        font: inherit;
+        box-shadow: 0 6px 24px rgb(0 0 0 / 30%);
+      }
+      #ended {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 12px;
+        padding: 24px;
+        text-align: center;
+      }
+      #ended p {
+        max-width: 60ch;
+        margin: 0;
+        padding: 10px 14px;
+        border-radius: 8px;
+        background: var(--bar);
+        font-size: 15px;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <form class="bar" id="toolbar">
+      <span id="machine"></span>
+      <button type="button" id="back" aria-label="Back">&#8592;</button>
+      <button type="button" id="forward" aria-label="Forward">&#8594;</button>
+      <button type="button" id="reload" aria-label="Reload">&#8635;</button>
+      <input id="address" aria-label="Address on the other machine" autocomplete="off" spellcheck="false" />
+      <span id="failure" role="alert"></span>
+    </form>
+    <div class="bar" id="handoff" hidden>
+      <p style="flex: 1; margin: 0"><strong>The agent needs you: </strong><span id="handoff-reason"></span></p>
+      <button type="button" id="handoff-declined">Can't do this</button>
+      <button type="button" class="primary" id="handoff-done">Done</button>
+    </div>
+    <form class="bar" id="ask" hidden>
+      <p id="question"></p>
+      <input id="answer" aria-label="Your answer" autocomplete="off" />
+      <button type="button" id="cancel">Cancel</button>
+      <button class="primary">OK</button>
+    </form>
+    <div id="stage">
+      <canvas id="page"></canvas>
+      <textarea id="keys" aria-label="Keys for the remote page" autocomplete="off" spellcheck="false"></textarea>
+      <select id="choices" aria-label="Choices" hidden></select>
+      <div id="ended">
+        <p id="ended-reason" role="status">Connecting</p>
+        <button id="reconnect" class="primary" hidden>Reconnect</button>
+      </div>
+    </div>
+    <script src="viewer.js"></script>
+  </body>
+</html>
