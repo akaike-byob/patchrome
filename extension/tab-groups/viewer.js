@@ -21,7 +21,9 @@ let pageSize = { width: 1280, height: 800 };
 let decoder;
 let pictureNumber = 0;
 let lastDrawnNumber = 0;
-const decodingNumbers = [];
+const decodingPictures = [];
+// Sharp pictures have twice the page's detail.
+const canvasDetail = 2;
 
 function fitPage() {
   const scale = Math.min(stage.clientWidth / pageSize.width, stage.clientHeight / pageSize.height);
@@ -56,9 +58,13 @@ new ResizeObserver(() => {
 }).observe(stage);
 
 // A sharp picture can finish decoding after the video that follows it, so an older one is never drawn over a newer.
-function draw(image, number, width, height) {
+function draw(image, { number, pageWidth, pageHeight }) {
   if (number > lastDrawnNumber) {
     lastDrawnNumber = number;
+    notePageSize(pageWidth, pageHeight);
+    // One canvas size for video and sharp pictures. Chrome can show a resized canvas at its old scale for a moment.
+    const width = pageWidth * canvasDetail;
+    const height = pageHeight * canvasDetail;
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     context.drawImage(image, 0, 0, width, height);
     byId("ended").hidden = true;
@@ -76,15 +82,16 @@ function bytesOf(base64) {
 
 function startDecoder(codec) {
   if (decoder?.state === "configured") decoder.close();
-  decodingNumbers.length = 0;
+  decodingPictures.length = 0;
   decoder = new VideoDecoder({
-    output: (frame) => draw(frame, decodingNumbers.shift(), frame.displayWidth, frame.displayHeight),
+    output: (frame) => draw(frame, decodingPictures.shift()),
     // Coming back to the tab starts the video over from a whole picture.
     error: () => send({ input: "watch", isWatching: true }),
   });
   decoder.configure({ codec, optimizeForLatency: true });
 }
 
+// Called with the picture of that size, or the picture before it would be stretched to the new shape.
 function notePageSize(width, height) {
   if (pageSize.width === width && pageSize.height === height) return;
   pageSize = { width, height };
@@ -92,11 +99,10 @@ function notePageSize(width, height) {
 }
 
 function showVideo({ dataBase64, isKey, codec, width, height }) {
-  notePageSize(width, height);
   const number = ++pictureNumber;
   if (isKey) startDecoder(codec);
   if (decoder?.state !== "configured") return send({ input: "seen" });
-  decodingNumbers.push(number);
+  decodingPictures.push({ number, pageWidth: width, pageHeight: height });
   decoder.decode(
     new EncodedVideoChunk({
       type: isKey ? "key" : "delta",
@@ -108,9 +114,8 @@ function showVideo({ dataBase64, isKey, codec, width, height }) {
 
 async function showPicture({ dataBase64, width, height }) {
   const number = ++pictureNumber;
-  notePageSize(width, height);
   const picture = await createImageBitmap(new Blob([bytesOf(dataBase64)]));
-  draw(picture, number, picture.width, picture.height);
+  draw(picture, { number, pageWidth: width, pageHeight: height });
 }
 
 // --- News from the other machine
