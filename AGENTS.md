@@ -3,7 +3,7 @@
 Merge, release and deploy without asking the maintainer. Do not end the work at an open pull request.
 
 1. Merge the pull request when every required check passes. `gh pr view N --json mergeStateStatus` then says `CLEAN` or
-   `UNSTABLE`. Do not wait for a check that is not required, such as a queued macOS job.
+   `UNSTABLE`. CI runs on Linux only, so check macOS code, such as `src/focus-macos.ts`, on the Mac.
 2. Wait until npm has the release.
 3. Update the maintainer's Mac with the steps below.
 4. Update each other machine that answers over ssh: `hub`, `afk-agents` and `pc`. Run

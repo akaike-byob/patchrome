@@ -14,13 +14,10 @@ concurrency:
 
 jobs:
   check:
-    name: Checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # The rule that protects main requires this name.
+    name: Checks (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -36,15 +33,14 @@ jobs:
       - run: npm pack --dry-run
 
   integration:
-    name: Integration tests (${{ matrix.os }}, ${{ matrix.shard }}/3)
-    # The tests drive a headed Chrome. Linux runs it in Xvfb because GitHub runners have no desktop session.
+    name: Integration tests (ubuntu-latest, ${{ matrix.shard }}/3)
+    # The tests drive a headed Chrome. They run in Xvfb because GitHub runners have no desktop session.
     # Each shard gets its own runner, so the Chromes never compete for one machine's CPU.
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,10 +49,7 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
-      - if: runner.os == 'macOS'
-        run: npm run test:integration -- --shard=${{ matrix.shard }}/3
-      - if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:integration -- --shard=${{ matrix.shard }}/3
+      - run: xvfb-run -a npm run test:integration -- --shard=${{ matrix.shard }}/3
 
   secrets:
     name: Secret scan
