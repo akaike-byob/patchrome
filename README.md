@@ -218,6 +218,9 @@ Tabs that wait for you come first. Both buttons show the same machines.
   No port opens: everything goes through that ssh connection.
 - You and the agent share the tab, so what you do shows up in the agent's next snapshot. Closing the tab here leaves the
   tab there open.
+- While you view a tab, its page takes the size of your viewer. The agent gets the old size back when you close it. A bar
+  under the toolbar moves while the page loads.
+- A tab has one viewer at a time. The newest takes over, and **Reconnect** in the older one takes the tab back.
 - A moving page arrives as video and a page at rest as one sharp picture. Tabs of a
   [personal profile](#personal-profile) arrive as pictures only, at a lower rate.
 - File uploads, sound, Chrome's own permission prompts and the right-click menu do not come across.

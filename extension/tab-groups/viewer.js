@@ -31,7 +31,29 @@ function fitPage() {
   canvas.style.height = `${height}px`;
   canvas.style.left = `${(stage.clientWidth - width) / 2}px`;
 }
-new ResizeObserver(fitPage).observe(stage);
+
+// Past this many pixels a server's processor falls behind, so a larger viewer shows the page enlarged.
+const largestPageAreaPx = 2560 * 1600;
+const smallestPageSidePx = 200;
+const resizeRestMs = 150;
+let isConnected = false;
+let resizeTimer;
+
+// The remote page takes the size of this tab, so it fills it.
+function sendSize() {
+  const { clientWidth, clientHeight } = stage;
+  // Chrome lays out no page in a window that is minimized.
+  if (!isConnected || clientWidth === 0 || clientHeight === 0) return;
+  const scale = Math.min(1, Math.sqrt(largestPageAreaPx / (clientWidth * clientHeight)));
+  const sidePx = (px) => Math.min(4000, Math.max(smallestPageSidePx, Math.round(px * scale)));
+  send({ input: "size", widthPx: sidePx(clientWidth), heightPx: sidePx(clientHeight) });
+}
+
+new ResizeObserver(() => {
+  fitPage();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(sendSize, resizeRestMs);
+}).observe(stage);
 
 // A sharp picture can finish decoding after the video that follows it, so an older one is never drawn over a newer.
 function draw(image, number, width, height) {
@@ -108,6 +130,8 @@ globalThis.patchromeShow = (news) => {
       return void showPicture(news);
     case "state":
       return showState(news);
+    case "loading":
+      return showLoading(news.isLoading);
     case "cursor":
       canvas.style.cursor = news.shape;
       return;
@@ -118,6 +142,8 @@ globalThis.patchromeShow = (news) => {
     case "ended":
       // A picture that is still decoding must not hide this.
       lastDrawnNumber = ++pictureNumber;
+      isConnected = false;
+      showLoading(false);
       byId("ended-reason").textContent = news.reason;
       byId("reconnect").hidden = false;
       byId("ended").classList.remove("connecting");
@@ -140,7 +166,17 @@ async function keepCopied(text) {
   }
 }
 
+function showLoading(isLoading) {
+  document.body.classList.toggle("loading", isLoading);
+  stage.setAttribute("aria-busy", String(isLoading));
+}
+
 function showState({ title, url, dialog, handoffReason, failure }) {
+  // The other machine takes input from its first news on.
+  if (!isConnected) {
+    isConnected = true;
+    sendSize();
+  }
   if (title !== "" || dialog === undefined) document.title = title || url;
   if (document.activeElement !== address) address.value = url.startsWith("about:blank") ? "" : url;
   byId("failure").textContent = failure ?? "";

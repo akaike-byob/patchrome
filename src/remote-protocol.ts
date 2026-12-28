@@ -43,6 +43,12 @@ export const viewerInputSchema = z.discriminatedUnion("input", [
   z.object({ input: z.literal("seen") }),
   // The viewer went behind another tab, or came back. Coming back starts the video over.
   z.object({ input: z.literal("watch"), isWatching: z.boolean() }),
+  // The room the viewer has for the page. The page is laid out in it until the viewer closes.
+  z.object({
+    input: z.literal("size"),
+    widthPx: z.number().int().min(200).max(4_000),
+    heightPx: z.number().int().min(200).max(4_000),
+  }),
 ]);
 export type ViewerInput = z.infer<typeof viewerInputSchema>;
 
@@ -71,6 +77,7 @@ export const tabUpdateSchema = z.discriminatedUnion("kind", [
     // Why the person's last navigation failed.
     failure: z.string().optional(),
   }),
+  z.object({ kind: z.literal("loading"), isLoading: z.boolean() }),
   z.object({ kind: z.literal("cursor"), shape: z.enum(cursorShapes) }),
   z.object({ kind: z.literal("copied"), text: z.string() }),
   // The person pressed on a dropdown, whose open list no picture shows.
