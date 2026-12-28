@@ -719,6 +719,18 @@ function isWithin(size: PageSize, other: PageSize, tolerancePx: number): boolean
   );
 }
 
+function sizeOf({
+  clientWidth,
+  clientHeight,
+  zoom = 1,
+}: {
+  clientWidth: number;
+  clientHeight: number;
+  zoom?: number;
+}): PageSize {
+  return { widthPx: clientWidth * zoom, heightPx: clientHeight * zoom };
+}
+
 // Pictures of one tab, as fast as the viewer takes them while the page moves, and one sharp one once it rests.
 class TabCast {
   readonly #tab: Tab;
@@ -740,7 +752,7 @@ class TabCast {
   #scaledFramesUntilMs = 0;
   #lastStill: string | undefined;
   #strayFramesDue = 0;
-  #still: Promise<void> = Promise.resolve();
+  #isStillWaiting = false;
   #castChange: Promise<void> = Promise.resolve();
 
   constructor(tab: Tab, publish: (update: TabUpdate) => void, log: (line: string) => void) {
@@ -787,9 +799,7 @@ class TabCast {
         this.#offer(data);
       }
       clearTimeout(this.#stillTimer);
-      this.#stillTimer = setTimeout(() => {
-        this.#still = this.#publishStill();
-      }, stillAfterMs);
+      this.#stillTimer = setTimeout(() => this.#publishStillInTurn(), stillAfterMs);
     });
     await this.#startScreencast();
   }
@@ -799,7 +809,7 @@ class TabCast {
     clearTimeout(this.#stillTimer);
     clearTimeout(this.#sizeCheckTimer);
     // Cut short, a sharp picture could leave the page at twice its size.
-    await Promise.all([this.#castChange, this.#still]);
+    await this.#castChange;
     // The agent gets the page back in the size it had.
     if (this.#wantedSize !== undefined) await this.#cdp?.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
     await Promise.all([this.#cdp?.detach().catch(() => {}), this.#encoder?.close().catch(() => {})]);
@@ -867,11 +877,7 @@ class TabCast {
   async #checkSize(frameSize: PageSize, isScaledFrame: boolean, checksLeft: number): Promise<void> {
     if (this.#cdp === undefined) return;
     const { cssVisualViewport } = await this.#cdp.send("Page.getLayoutMetrics");
-    const zoom = cssVisualViewport.zoom ?? 1;
-    const measured = {
-      widthPx: cssVisualViewport.clientWidth * zoom,
-      heightPx: cssVisualViewport.clientHeight * zoom,
-    };
+    const measured = sizeOf(cssVisualViewport);
     if (this.#wantedSize !== undefined && !isWithin(measured, this.#wantedSize, scrollBarPx)) {
       // An agent's screenshot may still hold the page at another size, and needs it until it is taken.
       if (checksLeft > 1) return this.#checkSizeSoon(frameSize, isScaledFrame, checksLeft - 1);
@@ -901,13 +907,7 @@ class TabCast {
     try {
       return await VideoEncoderPage.open(
         page,
-        (chunk) =>
-          this.#publish({
-            kind: "video",
-            ...chunk,
-            width: this.#size.widthPx,
-            height: this.#size.heightPx,
-          }),
+        (chunk) => this.#publish({ kind: "video", ...chunk }),
         (reason) => this.#goOnWithoutVideo(reason),
       );
     } catch (err) {
@@ -952,9 +952,20 @@ class TabCast {
     }
     if (this.#unseenCount === 0) this.#lastSeenAtMs = Date.now();
     this.#unseenCount += 1;
-    if (encoder === undefined)
-      this.#publish({ kind: "picture", dataBase64: picture, width: this.#size.widthPx, height: this.#size.heightPx });
-    else void encoder.encode(picture).catch((err: unknown) => this.#goOnWithoutVideo(String(err)));
+    const pageSize = { width: this.#size.widthPx, height: this.#size.heightPx };
+    if (encoder === undefined) this.#publish({ kind: "picture", dataBase64: picture, ...pageSize });
+    else void encoder.encode(picture, pageSize).catch((err: unknown) => this.#goOnWithoutVideo(String(err)));
+  }
+
+  // Chrome holds the page at twice its size for a sharp picture. A second one, or a change of size, that starts
+  // meanwhile takes that for the page's own size and leaves the page zoomed in. So each waits for the one before.
+  #publishStillInTurn(): void {
+    if (this.#isStillWaiting) return;
+    this.#isStillWaiting = true;
+    void this.#changeCast(() => {
+      this.#isStillWaiting = false;
+      return this.#publishStill();
+    });
   }
 
   // A page at rest is where a person reads, so it comes once with twice the detail.
@@ -966,6 +977,9 @@ class TabCast {
     this.#strayFramesDue = 2;
     try {
       const { cssVisualViewport } = await this.#cdp.send("Page.getLayoutMetrics");
+      // An agent's screenshot holds the page at another size, or left it there.
+      if (!isWithin(sizeOf(cssVisualViewport), this.#size, scrollBarPx))
+        return this.#checkSizeSoon(this.#size, false, mostSizeChecks);
       const { data } = await settleWithin(
         this.#cdp.send("Page.captureScreenshot", {
           format: "jpeg",

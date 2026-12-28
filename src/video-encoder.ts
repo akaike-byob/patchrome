@@ -6,6 +6,7 @@ export interface VideoChunk {
   // A viewer can start only from a key chunk; every other one builds on the chunk before it.
   isKey: boolean;
   codec: string;
+  // The size of the page in the picture, which may have changed since.
   width: number;
   height: number;
 }
@@ -45,10 +46,10 @@ export class VideoEncoderPage {
     this.#isKeyWanted = true;
   }
 
-  async encode(jpegBase64: string): Promise<void> {
+  async encode(jpegBase64: string, pageSize: { width: number; height: number }): Promise<void> {
     const isKeyWanted = this.#isKeyWanted;
     this.#isKeyWanted = false;
-    await this.#page.evaluate(`patchromeEncode("${jpegBase64}", ${isKeyWanted})`);
+    await this.#page.evaluate(`patchromeEncode("${jpegBase64}", ${isKeyWanted}, ${JSON.stringify(pageSize)})`);
   }
 
   close(): Promise<void> {

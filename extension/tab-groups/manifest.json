@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "patchrome",
   "description": "Groups each patchrome session's tabs, shows an agent's requests to a person, and opens tabs of patchrome on other machines.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "permissions": ["tabs", "tabGroups", "debugger", "clipboardWrite", "webAuthenticationProxy"],
   "icons": {
     "16": "icons/icon-16.png",
