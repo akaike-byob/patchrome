@@ -115,11 +115,13 @@
       #failure {
         color: light-dark(#b3261e, #ff9a92);
       }
-      #handoff {
+      #handoff,
+      #passkey {
         gap: 8px;
         padding: 8px 12px;
       }
-      #handoff p {
+      #handoff p,
+      #passkey p {
         flex: 1;
         min-width: 0;
         margin: 0;
@@ -295,6 +297,11 @@
       <p><strong>An agent needs you: </strong><span id="handoff-reason"></span></p>
       <button type="button" id="handoff-declined">Can't do this</button>
       <button type="button" class="primary" id="handoff-done">Done</button>
+    </div>
+    <div class="bar" id="passkey" role="alert" hidden>
+      <p><strong id="passkey-site"></strong> <span id="passkey-wish"></span></p>
+      <button type="button" id="passkey-declined">Not now</button>
+      <button type="button" class="primary" id="passkey-used">Use passkey</button>
     </div>
     <div id="stage">
       <canvas id="page"></canvas>

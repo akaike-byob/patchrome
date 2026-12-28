@@ -50,6 +50,18 @@ export function chromeHostFor(platform: HostPlatform): ChromeHost {
   }
 }
 
+export type PasskeyEvent =
+  | { kind: "asked"; requestId: number; isNew: boolean; optionsJson: string }
+  | { kind: "canceled"; requestId: number }
+  | { kind: "stopped" };
+
+export interface PasskeyAnswer {
+  requestId: number;
+  isNew: boolean;
+  // Undefined turns the request down.
+  answerJson: string | undefined;
+}
+
 // question is what the extension's page sent, checked by whoever answers it.
 export interface RemoteListRequest {
   requestId: string;
@@ -108,6 +120,10 @@ export interface BrowserEngine {
   // the extension; what was asked then waits for the next call.
   nextRemoteListRequest(): Promise<RemoteListRequest>;
   answerRemoteList(requestId: string, answer: unknown): Promise<void>;
+  // Sites' passkey requests come to nextPasskeyEvent instead of a window of Chrome's. Isolated sessions keep theirs.
+  catchPasskeys(isCatching: boolean): Promise<void>;
+  nextPasskeyEvent(): Promise<PasskeyEvent>;
+  answerPasskey(answer: PasskeyAnswer): Promise<void>;
   // A tab of patchrome's own that shows a tab of another machine.
   openViewerPage(): Promise<Page>;
   startTrace(): Promise<void>;
@@ -491,6 +507,30 @@ export class PatchrightEngine implements BrowserEngine {
     );
   }
 
+  async catchPasskeys(isCatching: boolean): Promise<void> {
+    await evaluateInWorker(
+      await this.#extensionWorker(this.#tabGroupsExtensionId),
+      (request) => (globalThis as unknown as TabGroupsWorker).patchromeCatchPasskeys(request),
+      { isCatching },
+    );
+  }
+
+  async nextPasskeyEvent(): Promise<PasskeyEvent> {
+    return evaluateInWorker(
+      await this.#extensionWorker(this.#tabGroupsExtensionId),
+      () => (globalThis as unknown as TabGroupsWorker).patchromeNextPasskeyEvent(),
+      undefined,
+    );
+  }
+
+  async answerPasskey(answer: PasskeyAnswer): Promise<void> {
+    await evaluateInWorker(
+      await this.#extensionWorker(this.#tabGroupsExtensionId),
+      (reply) => (globalThis as unknown as TabGroupsWorker).patchromeAnswerPasskey(reply),
+      answer,
+    );
+  }
+
   async openViewerPage(): Promise<Page> {
     const page = await this.openForegroundPage();
     await page.goto(`chrome-extension://${this.#requireTabGroupsExtensionId()}/viewer.html`);
@@ -710,6 +750,9 @@ interface TabGroupsWorker {
   patchromeCloseHandoffWindow(question: { questionId: string }): Promise<void>;
   patchromeNextRemoteListRequest(): Promise<RemoteListRequest>;
   patchromeAnswerRemoteList(reply: { requestId: string; answer: unknown }): Promise<void>;
+  patchromeCatchPasskeys(request: { isCatching: boolean }): Promise<void>;
+  patchromeNextPasskeyEvent(): Promise<PasskeyEvent>;
+  patchromeAnswerPasskey(answer: PasskeyAnswer): Promise<void>;
 }
 
 interface ProxyRulesWorker {

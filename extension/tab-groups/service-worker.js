@@ -135,3 +135,51 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // Keeps sendResponse open for the answer.
   return true;
 });
+
+// Passkey requests of every site, while a person views a tab from another machine. The daemon turns this on and off,
+// waits in patchromeNextPasskeyEvent and answers with patchromeAnswerPasskey.
+const passkeys = chrome.webAuthenticationProxy;
+const waitingPasskeyEvents = [];
+let givePasskeyEvent;
+
+function reportPasskeyEvent(event) {
+  if (givePasskeyEvent === undefined) return waitingPasskeyEvents.push(event);
+  givePasskeyEvent(event);
+  givePasskeyEvent = undefined;
+}
+
+globalThis.patchromeCatchPasskeys = async ({ isCatching }) => {
+  if (isCatching) {
+    const problem = await passkeys.attach();
+    if (problem) throw new Error(problem);
+    return;
+  }
+  await passkeys.detach();
+  // Lets the daemon stop waiting.
+  reportPasskeyEvent({ kind: "stopped" });
+};
+
+globalThis.patchromeNextPasskeyEvent = () =>
+  new Promise((resolve) => {
+    const waiting = waitingPasskeyEvents.shift();
+    if (waiting === undefined) givePasskeyEvent = resolve;
+    else resolve(waiting);
+  });
+
+globalThis.patchromeAnswerPasskey = async ({ requestId, isNew, answerJson }) => {
+  const answer =
+    answerJson === undefined
+      ? { requestId, error: { name: "NotAllowedError", message: "The operation either timed out or was not allowed." } }
+      : { requestId, responseJson: answerJson };
+  await (isNew ? passkeys.completeCreateRequest(answer) : passkeys.completeGetRequest(answer));
+};
+
+passkeys.onGetRequest.addListener(({ requestId, requestDetailsJson }) =>
+  reportPasskeyEvent({ kind: "asked", requestId, isNew: false, optionsJson: requestDetailsJson }),
+);
+passkeys.onCreateRequest.addListener(({ requestId, requestDetailsJson }) =>
+  reportPasskeyEvent({ kind: "asked", requestId, isNew: true, optionsJson: requestDetailsJson }),
+);
+passkeys.onRequestCanceled.addListener((requestId) => reportPasskeyEvent({ kind: "canceled", requestId }));
+// Sites offer a passkey only where this says yes. The person's machine decides once it is asked.
+passkeys.onIsUvpaaRequest.addListener(({ requestId }) => passkeys.completeIsUvpaaRequest({ requestId, isUvpaa: true }));

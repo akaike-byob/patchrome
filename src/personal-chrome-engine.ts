@@ -261,6 +261,16 @@ export class PersonalChromeEngine implements BrowserEngine {
 
   async answerRemoteList(): Promise<void> {}
 
+  async catchPasskeys(): Promise<void> {
+    throw unsupported("passing on passkey requests", "your own Chrome answers them itself");
+  }
+
+  nextPasskeyEvent(): Promise<never> {
+    return new Promise(() => {});
+  }
+
+  async answerPasskey(): Promise<void> {}
+
   async openViewerPage(): Promise<Page> {
     throw unsupported("a viewer tab", "it opens in patchrome's own Chrome");
   }
