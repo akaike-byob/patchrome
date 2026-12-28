@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -143,8 +143,9 @@ const devToolsPortWaitMs = 10_000;
 const extensionWorkerWaitMs = 10_000;
 const ungroupTimeoutMs = 2_000;
 // src/ and dist/ both sit one level below the package root, next to extension/.
-const tabGroupsExtensionDir = fileURLToPath(new URL("../extension/tab-groups", import.meta.url));
-const proxyRulesExtensionDir = fileURLToPath(new URL("../extension/proxy-rules", import.meta.url));
+const packagedExtensionsDir = fileURLToPath(new URL("../extension", import.meta.url));
+const extensionNames = ["tab-groups", "proxy-rules"];
+const extensionsDirPrefix = "extensions-";
 
 export class PatchrightEngine implements BrowserEngine {
   #chromeHost: ChromeHost;
@@ -232,14 +233,9 @@ export class PatchrightEngine implements BrowserEngine {
     this.#browserCdp = await browser.newBrowserCDPSession();
     // A persistent launch always opens a window with one blank tab; Chrome without a window never reports ready.
     this.#blankPage = context.pages()[0];
-    const { id } = await this.#browserCdp.send("Extensions.loadUnpacked", {
-      path: await this.#pathForChrome(tabGroupsExtensionDir),
-    });
-    this.#tabGroupsExtensionId = id;
-    const { id: proxyRulesId } = await this.#browserCdp.send("Extensions.loadUnpacked", {
-      path: await this.#pathForChrome(proxyRulesExtensionDir),
-    });
-    this.#proxyRulesExtensionId = proxyRulesId;
+    const extensionsDir = await freshExtensionsDir(dirname(chromeProfileDir));
+    this.#tabGroupsExtensionId = await this.#loadExtension(join(extensionsDir, "tab-groups"));
+    this.#proxyRulesExtensionId = await this.#loadExtension(join(extensionsDir, "proxy-rules"));
     switch (mode) {
       case "stealth":
       case "personal":
@@ -248,6 +244,13 @@ export class PatchrightEngine implements BrowserEngine {
         this.#endpoint = await readDevToolsEndpoint(userDataDir);
         break;
     }
+  }
+
+  async #loadExtension(extensionDir: string): Promise<string> {
+    const { id } = await this.#requireBrowserCdp().send("Extensions.loadUnpacked", {
+      path: await this.#pathForChrome(extensionDir),
+    });
+    return id;
   }
 
   async importChromeUserDataDir(named: string | undefined): Promise<string> {
@@ -764,6 +767,30 @@ interface ProxyRulesWorker {
 // Patchright evaluates in an isolated world by default, where the extension's globals do not exist.
 function evaluateInWorker<Arg, Result>(worker: Worker, fn: (arg: Arg) => Promise<Result>, arg: Arg): Promise<Result> {
   return worker.evaluate(fn as (arg: unknown) => Promise<Result>, arg, false);
+}
+
+// A profile keeps the worker script it first ran from a folder, also when an update of patchrome changes the file. So
+// each content gets a folder of its own.
+async function freshExtensionsDir(parentDir: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const name of extensionNames) {
+    const entries = await readdir(join(packagedExtensionsDir, name), { recursive: true, withFileTypes: true });
+    const paths = entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+    for (const path of paths.toSorted())
+      hash.update(relative(packagedExtensionsDir, path)).update(await readFile(path));
+  }
+  const dirName = `${extensionsDirPrefix}${hash.digest("hex").slice(0, 16)}`;
+  const siblings = (await readdir(parentDir)).filter((name) => name.startsWith(extensionsDirPrefix));
+  if (!siblings.includes(dirName)) {
+    // Renamed once whole, so a copy that was cut short is never loaded.
+    const unfinishedDir = join(parentDir, `${extensionsDirPrefix}unfinished`);
+    await rm(unfinishedDir, { recursive: true, force: true });
+    for (const name of extensionNames)
+      await cp(join(packagedExtensionsDir, name), join(unfinishedDir, name), { recursive: true });
+    await rename(unfinishedDir, join(parentDir, dirName));
+  }
+  for (const name of siblings) if (name !== dirName) await rm(join(parentDir, name), { recursive: true, force: true });
+  return join(parentDir, dirName);
 }
 
 // Chrome writes the chosen port and the browser target path to DevToolsActivePort once it listens.
