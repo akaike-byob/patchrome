@@ -7,13 +7,13 @@ import { settleWithin } from "./deadline.ts";
 import { cacheRoot, isSocketListening, isValidName, profilePaths } from "./paths.ts";
 import type { CommandArgs, CommandName, DaemonResponse } from "./protocol.ts";
 import {
-  remoteProtocolVersion,
   requestToRemoteSchema,
   tabUpdateSchema,
   type AnswerFromRemote,
   type RemoteTab,
   type RequestToRemote,
 } from "./remote-protocol.ts";
+import { remoteProtocolVersion } from "./remote-ssh.ts";
 
 // `patchrome __remote`: a patchrome on another machine starts this over ssh and talks to it on stdin and stdout. It
 // reaches the daemons that already run here, and never starts one: looking must not open a Chrome.

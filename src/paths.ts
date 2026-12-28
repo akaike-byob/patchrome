@@ -55,6 +55,9 @@ export interface BridgePaths {
   scriptPath: string;
   logPath: string;
   // The copy of the extension that Chrome loads; it survives a package cache that moves.
+  // The host that connects the extension to other machines.
+  remoteDir: string;
+  remoteLauncherPath: string;
   extensionDir: string;
 }
 
@@ -80,6 +83,8 @@ export function bridgePathsFrom(
     launcherPath: join(bridgeDir, platform === "win32" ? "patchrome-bridge.bat" : "patchrome-bridge"),
     scriptPath: join(bridgeDir, "bridge.mjs"),
     logPath: join(runtimeDir, "bridge.log"),
+    remoteDir: join(bridgeDir, "remote"),
+    remoteLauncherPath: join(bridgeDir, platform === "win32" ? "patchrome-remote.bat" : "patchrome-remote"),
     extensionDir: join(installRoot(env), "extension"),
   };
 }

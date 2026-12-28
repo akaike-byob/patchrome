@@ -10,6 +10,8 @@
         --bar: light-dark(#eaf0fd, #1e2a45);
         --text: light-dark(#1b1d22, #eceef2);
         --muted: light-dark(#5d6370, #a3a9b6);
+        --hover: light-dark(#d9e4fb, #2c3b5f);
+        --card: light-dark(#ffffff, #23262d);
         --field: light-dark(#ffffff, #151b2b);
         --line: light-dark(#c9d5f0, #35456b);
         --accent: light-dark(#2a5bd7, #7ea0f5);
@@ -41,18 +43,39 @@
       }
       button {
         flex: none;
-        padding: 5px 9px;
-        border: 1px solid transparent;
-        border-radius: 6px;
+        padding: 7px 14px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
         background: none;
         cursor: pointer;
       }
       button:hover {
-        border-color: var(--line);
+        background: var(--hover);
       }
       button.primary {
+        border-color: transparent;
         background: var(--accent);
         color: var(--on-accent);
+        font-weight: 500;
+      }
+      button.icon {
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+      }
+      .icon svg,
+      #machine svg {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
       }
       :focus-visible {
         outline: 2px solid var(--accent);
@@ -61,38 +84,79 @@
       .bar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 10px;
+        gap: 4px;
+        padding: 5px 10px;
         border-bottom: 1px solid var(--line);
         background: var(--bar);
       }
       #machine {
-        margin-right: 4px;
-        font-weight: 700;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-right: 6px;
+        padding: 4px 12px 4px 9px;
+        border-radius: 99px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-weight: 600;
       }
       #address {
         flex: 1;
         min-width: 0;
-        padding: 5px 12px;
+        margin-left: 6px;
+        padding: 5px 14px;
         border: 1px solid var(--line);
         border-radius: 99px;
         background: var(--field);
       }
+      #failure:not(:empty) {
+        margin-left: 8px;
+      }
       #failure {
         color: light-dark(#b3261e, #ff9a92);
       }
-      #ask p {
+      #handoff {
+        gap: 8px;
+        padding: 8px 12px;
+      }
+      #handoff p {
         flex: 1;
         min-width: 0;
         margin: 0;
         overflow-wrap: anywhere;
       }
-      #answer {
-        flex: 1;
-        min-width: 80px;
-        padding: 5px 8px;
+      .card {
+        width: min(440px, calc(100% - 32px));
+        padding: 20px;
         border: 1px solid var(--line);
-        border-radius: 6px;
+        border-radius: 12px;
+        background: var(--card);
+        box-shadow: 0 10px 40px rgb(0 0 0 / 25%);
+        overflow-wrap: anywhere;
+      }
+      .card p {
+        margin: 0 0 16px;
+        font-size: 14px;
+        white-space: pre-line;
+      }
+      .card .buttons {
+        display: flex;
+        justify-content: end;
+        gap: 8px;
+      }
+      #ask {
+        position: absolute;
+        z-index: 2;
+        top: 24px;
+        left: 50%;
+        translate: -50%;
+      }
+      #answer {
+        width: 100%;
+        margin-bottom: 16px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
         background: var(--field);
       }
       #stage {
@@ -104,6 +168,10 @@
       #page {
         position: absolute;
         background: #fff;
+      }
+      /* Nothing to show before the first picture. */
+      #page:not(.drawn) {
+        visibility: hidden;
       }
       #page.lost {
         filter: grayscale(1);
@@ -132,50 +200,79 @@
         display: grid;
         place-content: center;
         justify-items: center;
-        gap: 12px;
-        padding: 24px;
+      }
+      #ended .card {
+        width: auto;
+        max-width: 440px;
         text-align: center;
       }
       #ended p {
-        max-width: 60ch;
         margin: 0;
-        padding: 10px 14px;
-        border-radius: 8px;
-        background: var(--bar);
-        font-size: 15px;
-        overflow-wrap: anywhere;
+      }
+      #reconnect {
+        margin-top: 16px;
+      }
+      #ended.connecting .card::before {
+        content: "";
+        display: block;
+        width: 22px;
+        height: 22px;
+        margin: 0 auto 12px;
+        border: 2px solid var(--accent);
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: turn 700ms linear infinite;
+      }
+      @keyframes turn {
+        to {
+          rotate: 1turn;
+        }
       }
     </style>
   </head>
   <body>
     <form class="bar" id="toolbar">
-      <span id="machine"></span>
-      <button type="button" id="back" aria-label="Back">&#8592;</button>
-      <button type="button" id="forward" aria-label="Forward">&#8594;</button>
-      <button type="button" id="reload" aria-label="Reload">&#8635;</button>
+      <span id="machine" title="This tab runs on another machine">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v8H2zM5.5 14h5M8 11v3" /></svg>
+        <span id="machine-name"></span>
+      </span>
+      <button type="button" class="icon" id="back" aria-label="Back" title="Back">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3.5M7.5 4l-4 4 4 4" /></svg>
+      </button>
+      <button type="button" class="icon" id="forward" aria-label="Forward" title="Forward">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9.5M8.5 4l4 4-4 4" /></svg>
+      </button>
+      <button type="button" class="icon" id="reload" aria-label="Reload" title="Reload">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.2v2.9h-2.9" /></svg>
+      </button>
       <input id="address" aria-label="Address on the other machine" autocomplete="off" spellcheck="false" />
       <span id="failure" role="alert"></span>
     </form>
     <div class="bar" id="handoff" hidden>
-      <p style="flex: 1; margin: 0"><strong>The agent needs you: </strong><span id="handoff-reason"></span></p>
+      <p><strong>An agent needs you: </strong><span id="handoff-reason"></span></p>
       <button type="button" id="handoff-declined">Can't do this</button>
       <button type="button" class="primary" id="handoff-done">Done</button>
     </div>
-    <form class="bar" id="ask" hidden>
-      <p id="question"></p>
-      <input id="answer" aria-label="Your answer" autocomplete="off" />
-      <button type="button" id="cancel">Cancel</button>
-      <button class="primary">OK</button>
-    </form>
     <div id="stage">
       <canvas id="page"></canvas>
       <textarea id="keys" aria-label="Keys for the remote page" autocomplete="off" spellcheck="false"></textarea>
       <select id="choices" aria-label="Choices" hidden></select>
-      <div id="ended">
-        <p id="ended-reason" role="status">Connecting</p>
-        <button id="reconnect" class="primary" hidden>Reconnect</button>
+      <form class="card" id="ask" role="alertdialog" aria-labelledby="question" hidden>
+        <p id="question"></p>
+        <input id="answer" aria-label="Your answer" autocomplete="off" />
+        <div class="buttons">
+          <button type="button" id="cancel">Cancel</button>
+          <button class="primary" id="accept">OK</button>
+        </div>
+      </form>
+      <div id="ended" class="connecting">
+        <div class="card">
+          <p id="ended-reason" role="status">Connecting</p>
+          <button id="reconnect" class="primary" hidden>Reconnect</button>
+        </div>
       </div>
     </div>
+    <script src="connection.js"></script>
     <script src="viewer.js"></script>
   </body>
 </html>
