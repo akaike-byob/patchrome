@@ -1,5 +1,6 @@
-// Shows one tab of patchrome on another machine and sends back what the person does in it. The daemon calls
-// patchromeStart once and patchromeShow for each piece of news, and hears this page through patchromeSend.
+// Shows one tab of patchrome on another machine and sends back what the person does in it. connection.js, or the
+// daemon, calls patchromeStart once and patchromeShow for each piece of news, and hears this page through
+// patchromeSend.
 
 const byId = (id) => document.getElementById(id);
 const stage = byId("stage");
@@ -40,6 +41,7 @@ function draw(image, number, width, height) {
     context.drawImage(image, 0, 0, width, height);
     byId("ended").hidden = true;
     canvas.classList.remove("lost");
+    canvas.classList.add("drawn");
   }
   image.close();
   send({ input: "seen" });
@@ -92,7 +94,8 @@ let shownDialogId;
 globalThis.patchromeShow = (news) => {
   switch (news.kind) {
     case "machine":
-      byId("machine").textContent = news.machine;
+      byId("machine-name").textContent = news.machine;
+      byId("ended-reason").textContent = `Connecting to ${news.machine}`;
       return;
     case "video":
       return showVideo(news);
@@ -112,6 +115,7 @@ globalThis.patchromeShow = (news) => {
     case "ended":
       byId("ended-reason").textContent = news.reason;
       byId("reconnect").hidden = false;
+      byId("ended").classList.remove("connecting");
       byId("ended").hidden = false;
       canvas.classList.add("lost");
   }
@@ -131,7 +135,7 @@ function showState({ title, url, dialog, handoffReason, failure }) {
   byId("cancel").hidden = dialog.type === "alert";
   byId("answer").hidden = !isAskingText;
   byId("answer").value = "";
-  if (isAskingText) byId("answer").focus();
+  (isAskingText ? byId("answer") : byId("accept")).focus();
 }
 
 function showChoices({ choices: options, left, top, width }) {
@@ -352,7 +356,7 @@ function answerDialog(isAccepted) {
 byId("handoff-done").addEventListener("click", () => send({ input: "answer-handoff", answer: "done" }));
 byId("handoff-declined").addEventListener("click", () => send({ input: "answer-handoff", answer: "declined" }));
 byId("reconnect").addEventListener("click", () => {
-  byId("ended-reason").textContent = "Connecting";
+  byId("ended").classList.add("connecting");
   byId("reconnect").hidden = true;
   say({ viewer: "reconnect" });
 });
@@ -363,7 +367,7 @@ globalThis.patchromeStart = () => {
   keys.focus({ preventScroll: true });
   say({ viewer: "ready" });
 };
-// The daemon starts the page the first time. After a reload the page starts itself.
+// Where the daemon opened the page, it starts it the first time. After a reload the page starts itself.
 if (globalThis.patchromeSend !== undefined) globalThis.patchromeStart();
 
 // Patchright makes every page believe it is visible, so the tab strip says whether anyone looks at this one.

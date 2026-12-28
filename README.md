@@ -205,12 +205,15 @@ you, a terminal --+   (one per command)   (JSON lines)   (one per profile)     (
 
 ## Tabs on other machines
 
-The patchrome button in patchrome's own Chrome opens tabs of patchrome on another machine, such as a server, in this
-window. Pin it from Chrome's puzzle-piece menu, then add a machine by its ssh name, such as `hub` or `me@host`. Click the
-machine to list its open tabs, then a tab to view it and work in it: mouse, scrolling, keys, copy and paste of text,
-dropdowns, page dialogs, the address bar, and **Done** on an agent's `handoff`. Tabs that wait for you come first.
+The patchrome button opens tabs of patchrome on another machine, such as a server, in the Chrome you are in. It is in
+patchrome's own Chrome, and in your everyday Chrome once the [personal profile](#personal-profile)'s extension is
+installed there. Pin it from Chrome's puzzle-piece menu, then under **Other machines** add a machine by its ssh name,
+such as `hub` or `me@host`. Click the machine to list its open tabs, then a tab to view it and work in it: mouse,
+scrolling, keys, copy and paste of text, dropdowns, page dialogs, the address bar, and **Done** on an agent's `handoff`.
+Tabs that wait for you come first. Both buttons show the same machines.
 
-- Nothing connects until you click a machine. The ssh connection closes a minute after its last tab closes here.
+- Nothing connects until you click a machine. The ssh connection closes with the last tab of that machine
+  here, at the latest a minute later.
 - Both machines need this version of patchrome or a newer one, and `ssh NAME` must work without a password question.
   No port opens: everything goes through that ssh connection.
 - You and the agent share the tab, so what you do shows up in the agent's next snapshot. Closing the tab here leaves the
@@ -877,12 +880,12 @@ patchrome --profile personal release         # detaches; the tab stays open
 
 `adopt` makes Chrome ask you once per tab, in a small window: Allow, Always allow this site, or Deny. Deny
 fails the command with `adopt_denied`. To skip the question for one tab, click the patchrome icon on it and
-then Share this tab; `tabs --shared` lists those. A tab you opened is never closed by patchrome: `close`,
+then Share this tab with agents; `tabs --shared` lists those. A tab you opened is never closed by patchrome: `close`,
 `session close`, idle parking and a daemon stop all hand it back, and it is not reopened after a restart.
 
 Limits you set in the extension:
 
-- **Blocked sites**, in the extension's options. patchrome never attaches a tab on a listed host or its
+- **Blocked sites**, behind Site rules in the popup. patchrome never attaches a tab on a listed host or its
   subdomains. A tab that navigates to one is let go before the page loads: a patchrome tab closes and the
   command fails with `tab_gone`; a tab of yours is handed back.
 - **Always allowed sites**, in the same place: `adopt` skips the question there.

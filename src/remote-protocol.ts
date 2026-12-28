@@ -1,8 +1,6 @@
 import { z } from "zod";
 
-// What two patchromes on two machines say to each other over ssh, one JSON object per line. The machines update on
-// their own days, so this has a version apart from the package's: raise it when an older side would misread a message.
-export const remoteProtocolVersion = 1;
+// The messages behind remote-ssh.ts, checked on arrival.
 
 const mouseButton = z.enum(["left", "middle", "right"]);
 const heldModifiers = z.array(z.enum(["Shift", "Control", "Alt", "Meta"]));
@@ -115,10 +113,11 @@ export const requestToRemoteSchema = z.discriminatedUnion("kind", [
 export type RequestToRemote = z.infer<typeof requestToRemoteSchema>;
 
 export const answerFromRemoteSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("patchrome-remote"), protocolVersion: z.number(), version: z.string() }),
   // notes name a profile whose tabs could not be read, and why.
   z.object({ kind: z.literal("list"), id: z.number(), tabs: z.array(remoteTabSchema), notes: z.array(z.string()) }),
   z.object({ kind: z.literal("update"), viewId, update: tabUpdateSchema }),
   z.object({ kind: z.literal("ended"), viewId, reason: z.string() }),
 ]);
-export type AnswerFromRemote = z.infer<typeof answerFromRemoteSchema>;
+export type AnswerFromRemote =
+  // The first line, which RemoteConnection reads.
+  { kind: "patchrome-remote"; protocolVersion: number; version: string } | z.infer<typeof answerFromRemoteSchema>;

@@ -1,22 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Page } from "patchright";
 import { z } from "zod";
 import type { BrowserEngine } from "./engine.ts";
 import { RemoteLink } from "./remote-link.ts";
+import { RemoteMachines } from "./remote-ssh.ts";
 import { viewerInputSchema, type RemoteTab, type TabUpdate } from "./remote-protocol.ts";
 import { tabGroupColorFor } from "./tab-groups.ts";
 
 // This machine's half of remote tabs: the list behind patchrome's button in Chrome, and one viewer tab for each
 // remote tab a person opened from it. Nothing connects before the person picks a machine.
-
-// ssh would read a name that starts with a dash as an option.
-const machineName = z
-  .string()
-  .regex(/^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,99}$/, "a machine is a name from your ssh config, or user@host");
-const remotesSchema = z.object({ machines: z.array(machineName) });
 
 const listQuestionSchema = z.discriminatedUnion("ask", [
   z.object({ ask: z.literal("machines") }),
@@ -60,7 +53,7 @@ const retryPauseMs = 500;
 
 export class RemoteTabs {
   readonly #engine: BrowserEngine;
-  readonly #remotesPath: string;
+  readonly #machines: RemoteMachines;
   readonly #env: NodeJS.ProcessEnv;
   readonly #log: (line: string) => void;
   readonly #onUsed: () => void;
@@ -82,7 +75,7 @@ export class RemoteTabs {
     onUsed: () => void;
   }) {
     this.#engine = engine;
-    this.#remotesPath = remotesPath;
+    this.#machines = new RemoteMachines(remotesPath);
     this.#env = env;
     this.#log = log;
     this.#onUsed = onUsed;
@@ -121,20 +114,16 @@ export class RemoteTabs {
     const question: ListQuestion = listQuestionSchema.parse(raw);
     switch (question.ask) {
       case "machines": {
-        const machines = await this.#machines();
+        const machines = await this.#machines.list();
         return {
           machines: machines.map((name) => ({ name, isConnected: this.#links.get(name)?.isConnected === true })),
         };
       }
       case "add-machine": {
-        const added = machineName.safeParse(question.machine.trim());
-        if (!added.success) throw new Error(added.error.issues[0]?.message);
-        const machines = await this.#machines();
-        if (!machines.includes(added.data)) await this.#saveMachines([...machines, added.data]);
-        return { machine: added.data };
+        return { machine: await this.#machines.add(question.machine) };
       }
       case "remove-machine": {
-        await this.#saveMachines((await this.#machines()).filter((name) => name !== question.machine));
+        await this.#machines.remove(question.machine);
         this.#links.get(question.machine)?.close();
         this.#links.delete(question.machine);
         return {};
@@ -151,22 +140,8 @@ export class RemoteTabs {
     }
   }
 
-  async #machines(): Promise<string[]> {
-    const raw = await readFile(this.#remotesPath, "utf8").catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return undefined;
-      throw err;
-    });
-    return raw === undefined ? [] : remotesSchema.parse(JSON.parse(raw)).machines;
-  }
-
-  async #saveMachines(machines: string[]): Promise<void> {
-    await mkdir(dirname(this.#remotesPath), { recursive: true });
-    await writeFile(this.#remotesPath, `${JSON.stringify({ machines }, null, 2)}\n`);
-  }
-
-  // Only a machine the person added is ever reached.
   async #linkTo(machine: string): Promise<RemoteLink> {
-    if (!(await this.#machines()).includes(machine)) throw new Error(`${machine} is not in the list`);
+    await this.#machines.requireListed(machine);
     let link = this.#links.get(machine);
     if (link === undefined) {
       link = new RemoteLink(machine, this.#env);

@@ -22,13 +22,6 @@ function listItem(title, trailing, detail) {
   return item;
 }
 
-function emptyItem(text) {
-  const item = document.createElement("li");
-  item.className = "muted";
-  item.textContent = text;
-  return item;
-}
-
 function show(state) {
   if (state.error !== undefined) {
     element("share-error").textContent = state.error;
@@ -36,12 +29,14 @@ function show(state) {
     return;
   }
   element("share-error").hidden = true;
-  element("link-dot").className = state.isConnected ? "dot on" : "dot";
-  element("link-text").textContent = state.isConnected
-    ? "Linked to patchrome"
-    : state.isStandby
-      ? "Another Chrome profile is linked"
-      : "Not linked";
+  element("link-text").className = state.isConnected && !state.isPaused ? "on" : "";
+  element("link-text").textContent = state.isPaused
+    ? "Paused. Agents cannot use this Chrome."
+    : state.isConnected
+      ? "Ready for agents"
+      : state.isStandby
+        ? "Another Chrome profile is linked"
+        : "Not linked";
   element("link-help").hidden = state.isConnected || state.isStandby;
   element("link-help").textContent =
     `Run "patchrome extension install" in a terminal, then reload this extension. ${state.lastBridgeError ?? ""}`;
@@ -56,32 +51,29 @@ function show(state) {
     return control;
   };
   const inUseHere = state.adoptedTabs.find((tab) => tab.tabId === activeTabId);
+  element("share").hidden = inUseHere !== undefined || state.sharedTabs.some((tab) => tab.tabId === activeTabId);
   element("this-tab-in-use").hidden = inUseHere === undefined;
   if (inUseHere !== undefined)
-    element("this-tab-in-use").textContent = `Session ${inUseHere.session} can read and act on this tab now.`;
-  element("adopted-tabs").replaceChildren(
-    ...(state.adoptedTabs.length === 0
-      ? [emptyItem("No session is using a tab of yours.")]
-      : state.adoptedTabs.map((tab) =>
-          listItem(tab.title, button("Take back", { kind: "takeBackTab", tabId: tab.tabId }), `session ${tab.session}`),
-        )),
-  );
-  element("shared-tabs").replaceChildren(
-    ...(state.sharedTabs.length === 0
-      ? [emptyItem("No tab waiting.")]
-      : state.sharedTabs.map((tab) => listItem(tab.title, button("Stop", { kind: "unshareTab", tabId: tab.tabId })))),
-  );
-  element("agent-tabs").replaceChildren(
-    ...(state.agentTabs.length === 0
-      ? [emptyItem("No tab open.")]
-      : state.agentTabs.map((tab) => {
-          const tag = document.createElement("span");
-          tag.className = "tag";
-          tag.textContent = "agent";
-          return listItem(tab.title, tag);
-        })),
-  );
-  element("counts").textContent = `Blocked sites: ${state.blockedCount}, always allowed: ${state.allowedCount}`;
+    element("this-tab-in-use").textContent = `Session "${inUseHere.session}" can read this tab and act on it now.`;
+  const rows = [
+    ...state.adoptedTabs.map((tab) =>
+      listItem(tab.title, button("Take back", { kind: "takeBackTab", tabId: tab.tabId }), `Used by ${tab.session}`),
+    ),
+    ...state.sharedTabs.map((tab) =>
+      listItem(
+        tab.title,
+        button("Stop sharing", { kind: "unshareTab", tabId: tab.tabId }),
+        "Shared by you, not in use",
+      ),
+    ),
+    ...state.agentTabs.map((tab) => listItem(tab.title, "", "Opened by an agent")),
+  ];
+  element("tabs").replaceChildren(...rows);
+  element("tabs-section").hidden = rows.length === 0;
+  element("counts").textContent =
+    state.blockedCount + state.allowedCount === 0
+      ? "Agents ask before they use your tabs"
+      : `${state.blockedCount} blocked and ${state.allowedCount} always allowed`;
 }
 
 async function shareActiveTab() {

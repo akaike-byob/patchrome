@@ -2,18 +2,25 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { access, chmod, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
-import { join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromeUserDataDirFrom } from "./chrome-profiles.ts";
 import { detectHostPlatform } from "./host-platform.ts";
-import { bridgePathsFrom, isSocketListening, type BridgePaths } from "./paths.ts";
+import { bridgePathsFrom, isSocketListening, remotesPathFrom } from "./paths.ts";
 
 // src/ and dist/ both sit one level below the package root, next to extension/.
 const packagedExtensionDir = fileURLToPath(new URL("../extension/personal", import.meta.url));
 const packagedBridgeScript = fileURLToPath(new URL("../extension/personal-bridge/bridge.mjs", import.meta.url));
+// Pages of the bundled extension that this one shows too.
+const sharedPagesDir = fileURLToPath(new URL("../extension/tab-groups", import.meta.url));
+const sharedPages = ["remote.js", "remote.css", "viewer.html", "viewer.js"];
+// .ts from a checkout, .js from the package. Node runs both.
+const codeExtension = extname(import.meta.url);
+const remoteHostScripts = ["remote-host", "remote-ssh"].map((name) => `${name}${codeExtension}`);
 const bridgeHostName = "dev.patchrome.bridge";
+const remoteHostName = "dev.patchrome.remote";
 const runProgram = promisify(execFile);
 
 export interface ExtensionInstall {
@@ -25,22 +32,24 @@ export interface ExtensionInstall {
 
 // Chrome reads a user's native messaging hosts from this folder of its user data dir. On Windows it reads the
 // registry instead, where a key under the user's own hive names a manifest kept beside the bridge.
-function hostManifestPathFrom(env: NodeJS.ProcessEnv): string {
-  if (process.platform === "win32") return join(bridgePathsFrom(env).bridgeDir, `${bridgeHostName}.json`);
-  return join(chromeUserDataDirFrom(env), "NativeMessagingHosts", `${bridgeHostName}.json`);
+function hostManifestPathFrom(env: NodeJS.ProcessEnv, hostName = bridgeHostName): string {
+  if (process.platform === "win32") return join(bridgePathsFrom(env).bridgeDir, `${hostName}.json`);
+  return join(chromeUserDataDirFrom(env), "NativeMessagingHosts", `${hostName}.json`);
 }
 
-const hostRegistryKey = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${bridgeHostName}`;
+const hostRegistryKeyOf = (hostName: string) => `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${hostName}`;
 
 // HKCU needs no administrator, and the key holds only the manifest's path.
-async function registerHostOnWindows(hostManifestPath: string): Promise<void> {
-  await runProgram("reg.exe", ["add", hostRegistryKey, "/ve", "/t", "REG_SZ", "/d", hostManifestPath, "/f"], {
-    windowsHide: true,
-  });
+async function registerHostOnWindows(hostName: string, hostManifestPath: string): Promise<void> {
+  await runProgram(
+    "reg.exe",
+    ["add", hostRegistryKeyOf(hostName), "/ve", "/t", "REG_SZ", "/d", hostManifestPath, "/f"],
+    { windowsHide: true },
+  );
 }
 
 async function isHostRegisteredOnWindows(hostManifestPath: string): Promise<boolean> {
-  return runProgram("reg.exe", ["query", hostRegistryKey, "/ve"], { windowsHide: true }).then(
+  return runProgram("reg.exe", ["query", hostRegistryKeyOf(bridgeHostName), "/ve"], { windowsHide: true }).then(
     ({ stdout }) => stdout.includes(hostManifestPath),
     () => false,
   );
@@ -51,8 +60,8 @@ function batchWord(text: string): string {
   return `"${text.replaceAll("%", "%%")}"`;
 }
 
-function launcherScript(paths: BridgePaths): string {
-  const words = [process.execPath, paths.scriptPath, paths.socketPath, paths.logPath];
+function launcherScript(...scriptWords: string[]): string {
+  const words = [process.execPath, ...scriptWords];
   if (process.platform === "win32") return `@echo off\r\n${words.map(batchWord).join(" ")}\r\n`;
   return `#!/bin/sh\nexec ${words.map((word) => `"${word}"`).join(" ")}\n`;
 }
@@ -77,27 +86,49 @@ export async function installExtension(env: NodeJS.ProcessEnv = process.env): Pr
   await mkdir(paths.runtimeDir, { recursive: true });
   await cp(packagedExtensionDir, paths.extensionDir, { recursive: true, force: true });
   await cp(packagedBridgeScript, paths.scriptPath, { force: true });
-  await writeFile(paths.launcherPath, launcherScript(paths));
-  await chmod(paths.launcherPath, 0o755);
+  for (const page of sharedPages) await cp(join(sharedPagesDir, page), join(paths.extensionDir, page), { force: true });
+  await mkdir(paths.remoteDir, { recursive: true });
+  // Node reads a .js file outside a package as CommonJS unless a package.json beside it says otherwise.
+  await writeFile(join(paths.remoteDir, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
+  for (const script of remoteHostScripts)
+    await cp(fileURLToPath(new URL(script, import.meta.url)), join(paths.remoteDir, script), { force: true });
   const { key, version } = await readManifest(paths.extensionDir);
   const extensionId = extensionIdOf(key);
-  await mkdir(join(hostManifestPath, ".."), { recursive: true });
-  await writeFile(
-    hostManifestPath,
-    `${JSON.stringify(
-      {
-        name: bridgeHostName,
-        description: "Connects the patchrome extension to the patchrome daemon.",
-        path: paths.launcherPath,
-        type: "stdio",
-        allowed_origins: [`chrome-extension://${extensionId}/`],
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  if (process.platform === "win32") await registerHostOnWindows(hostManifestPath);
+  await registerHost(env, {
+    hostName: bridgeHostName,
+    description: "Connects the patchrome extension to the patchrome daemon.",
+    launcherPath: paths.launcherPath,
+    launcher: launcherScript(paths.scriptPath, paths.socketPath, paths.logPath),
+    extensionId,
+  });
+  await registerHost(env, {
+    hostName: remoteHostName,
+    description: "Connects the patchrome extension to patchrome on other machines.",
+    launcherPath: paths.remoteLauncherPath,
+    launcher: launcherScript(join(paths.remoteDir, `remote-host${codeExtension}`), remotesPathFrom(env)),
+    extensionId,
+  });
   return { extensionDir: paths.extensionDir, extensionId, extensionVersion: version, hostManifestPath };
+}
+
+async function registerHost(
+  env: NodeJS.ProcessEnv,
+  host: { hostName: string; description: string; launcherPath: string; launcher: string; extensionId: string },
+): Promise<void> {
+  const { hostName, description, launcherPath, launcher, extensionId } = host;
+  await writeFile(launcherPath, launcher);
+  await chmod(launcherPath, 0o755);
+  const manifestPath = hostManifestPathFrom(env, hostName);
+  await mkdir(dirname(manifestPath), { recursive: true });
+  const manifest = {
+    name: hostName,
+    description,
+    path: launcherPath,
+    type: "stdio",
+    allowed_origins: [`chrome-extension://${extensionId}/`],
+  };
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  if (process.platform === "win32") await registerHostOnWindows(hostName, manifestPath);
 }
 
 const extensionAnswerMs = 3_000;

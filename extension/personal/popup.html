@@ -4,92 +4,123 @@
     <meta charset="utf-8" />
     <title>patchrome</title>
     <link rel="stylesheet" href="page.css" />
+    <link rel="stylesheet" href="remote.css" />
     <style>
       body {
-        width: 320px;
+        width: 360px;
       }
       header {
-        margin: -14px -14px 12px;
-        padding: 12px 14px;
-        background: linear-gradient(135deg, #4f8cff, #2a4fd6);
-        color: #fff;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 14px;
       }
-      header .muted {
-        color: rgb(255 255 255 / 85%);
+      header img {
+        width: 28px;
+        height: 28px;
       }
-      header .dot {
-        box-shadow: 0 0 0 2px rgb(255 255 255 / 70%);
+      header .label {
+        flex: 1;
+        min-width: 0;
+      }
+      #link-text {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #link-text.on {
+        color: var(--good);
+      }
+      .switch {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .switch input {
+        appearance: none;
+        position: relative;
+        width: 30px;
+        height: 18px;
+        margin: 0;
+        border-radius: 9px;
+        background: light-dark(#c3c8d2, #565c69);
+        cursor: pointer;
+      }
+      .switch input::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #fff;
+        transition: translate 120ms;
+      }
+      .switch input:checked {
+        background: var(--accent);
+      }
+      .switch input:checked::after {
+        translate: 12px;
       }
       button.wide {
-        margin-top: 0;
+        margin: 0;
+        padding: 8px 12px;
       }
-      .in-use {
+      #this-tab-in-use {
         margin: 10px 0 0;
         padding: 8px 10px;
-        border-radius: 6px;
-        border-left: 3px solid #d97706;
-        background: #fef3c7;
-        color: #92400e;
-        font-weight: 600;
+        border-radius: 8px;
+        background: light-dark(#fdf1d8, #43351a);
+        color: light-dark(#7a4a06, #f5cf8b);
       }
-      .tone-amber {
-        --tone: #d97706;
-        --tone-text: #92400e;
-      }
-      .tone-teal {
-        --tone: #0d9488;
-        --tone-text: #0f766e;
-      }
-      .tone-violet {
-        --tone: #7c3aed;
-        --tone-text: #5b21b6;
-      }
-      section h2 {
-        color: var(--tone-text);
-      }
-      section li.row {
-        margin: 4px 0;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border-left: 3px solid var(--tone);
-        background: color-mix(in srgb, var(--tone) 9%, Canvas);
-      }
-      section li.row button {
-        border-color: color-mix(in srgb, var(--tone) 55%, transparent);
-        background: Canvas;
-        color: var(--tone-text);
-      }
-      section .tag {
-        background: color-mix(in srgb, var(--tone) 18%, transparent);
-        color: var(--tone-text);
+      footer {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+        font-size: 12px;
+        color: var(--muted);
       }
     </style>
   </head>
   <body>
-    <header class="row">
-      <h1><span class="dot" id="link-dot"></span><span id="link-text">Checking</span></h1>
-      <label class="muted"><input type="checkbox" id="pause" /> Pause</label>
+    <header>
+      <img src="icons/icon-128.png" alt="" />
+      <div class="label">
+        <h1>patchrome</h1>
+        <span id="link-text">Checking</span>
+      </div>
+      <label class="switch">Pause <input type="checkbox" id="pause" role="switch" /></label>
     </header>
     <p class="muted" id="link-help" hidden></p>
-    <button class="primary wide" id="share">Share this tab</button>
-    <p class="error" id="share-error" hidden></p>
-    <p class="in-use" id="this-tab-in-use" hidden></p>
-    <section class="tone-amber">
-      <h2>Your tabs in use</h2>
-      <ul id="adopted-tabs"></ul>
+    <button class="primary wide" id="share" title="An agent can then use this tab without asking you first">
+      Share this tab with agents
+    </button>
+    <p class="error" id="share-error" role="alert" hidden></p>
+    <p id="this-tab-in-use" hidden></p>
+    <section id="tabs-section" hidden>
+      <h2>Tabs agents can use</h2>
+      <ul id="tabs"></ul>
     </section>
-    <section class="tone-teal">
-      <h2>Shared by you, not in use</h2>
-      <ul id="shared-tabs"></ul>
-    </section>
-    <section class="tone-violet">
-      <h2>Opened by patchrome</h2>
-      <ul id="agent-tabs"></ul>
-    </section>
+    <h2>Other machines</h2>
+    <div id="remote">
+      <div id="machines"></div>
+      <p id="no-machines" hidden>See and use the tabs that agents have open on another computer.</p>
+      <button id="show-add">Add a machine</button>
+      <form id="add" hidden>
+        <input id="new-machine" aria-label="Machine name" placeholder="Name you use with ssh" autocomplete="off" />
+        <button class="primary">Add</button>
+      </form>
+      <p class="error" id="add-error" role="alert" hidden></p>
+    </div>
     <footer class="row">
       <span id="counts"></span>
-      <a href="#" id="options">Options</a>
+      <a href="#" id="options">Site rules</a>
     </footer>
+    <script src="connection.js"></script>
+    <script src="remote.js"></script>
     <script type="module" src="popup.js"></script>
   </body>
 </html>
