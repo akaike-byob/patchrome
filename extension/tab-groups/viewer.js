@@ -130,6 +130,8 @@ globalThis.patchromeShow = (news) => {
       return void showPicture(news);
     case "state":
       return showState(news);
+    case "passkey":
+      return showPasskeyRequest(news.request);
     case "loading":
       return showLoading(news.isLoading);
     case "cursor":
@@ -144,6 +146,7 @@ globalThis.patchromeShow = (news) => {
       lastDrawnNumber = ++pictureNumber;
       isConnected = false;
       showLoading(false);
+      showPasskeyRequest(undefined);
       byId("ended-reason").textContent = news.reason;
       byId("reconnect").hidden = false;
       byId("ended").classList.remove("connecting");
@@ -176,6 +179,7 @@ function showState({ title, url, dialog, handoffReason, failure }) {
   if (!isConnected) {
     isConnected = true;
     sendSize();
+    send({ input: "can-use-passkeys" });
   }
   if (title !== "" || dialog === undefined) document.title = title || url;
   if (document.activeElement !== address) address.value = url.startsWith("about:blank") ? "" : url;
@@ -417,6 +421,160 @@ byId("reconnect").addEventListener("click", () => {
   byId("reconnect").hidden = true;
   say({ viewer: "reconnect" });
 });
+
+// --- Passkeys
+//
+// A passkey answers only to its own site, so this Chrome opens a small page of that site and asks there. The person
+// says yes here first: the other machine could otherwise open Chrome's prompt for any site at any time.
+
+let passkeyRequest;
+let passkeyWindowId;
+
+function showPasskeyRequest(request) {
+  passkeyRequest = request;
+  byId("passkey").hidden = request === undefined;
+  if (passkeyWindowId !== undefined) void chrome.windows.remove(passkeyWindowId).catch(() => {});
+  if (request === undefined) return;
+  byId("passkey-site").textContent = new URL(request.origin).host;
+  byId("passkey-wish").textContent = request.isNew
+    ? "wants to save a new passkey on this computer."
+    : "asks for your passkey, which is on this computer.";
+  byId("passkey-used").textContent = request.isNew ? "Save passkey" : "Use passkey";
+}
+
+function answerPasskey(requestId, answerJson) {
+  // The site gave up, or asked again.
+  if (passkeyRequest?.requestId !== requestId) return;
+  send({ input: "answer-passkey", requestId, ...(answerJson === undefined ? {} : { answerJson }) });
+  showPasskeyRequest(undefined);
+}
+
+byId("passkey-declined").addEventListener("click", () => answerPasskey(passkeyRequest.requestId));
+byId("passkey-used").addEventListener("click", () => void usePasskey());
+
+async function usePasskey() {
+  const request = passkeyRequest;
+  byId("passkey").hidden = true;
+  try {
+    answerPasskey(request.requestId, await askSiteForPasskey(request));
+  } catch (error) {
+    if (passkeyRequest?.requestId !== request.requestId) return;
+    // The person closed the prompt or its window.
+    if (error.name !== "NotAllowedError") byId("failure").textContent = `The passkey did not work: ${error.message}`;
+    answerPasskey(request.requestId);
+  }
+}
+
+const passkeyWindowSize = { width: 480, height: 600 };
+const sitePageWaitMs = 15_000;
+const focusWaitMs = 5_000;
+
+async function askSiteForPasskey({ origin, isNew, optionsJson }) {
+  // The other machine names the site, and only a plain https address may open here.
+  if (new URL(origin).origin !== origin || !origin.startsWith("https://"))
+    throw new Error("the site has no secure address.");
+  const options = JSON.parse(optionsJson);
+  delete options.extensions?.remoteDesktopClientOverride;
+  const { id, tabs } = await chrome.windows.create({
+    url: "about:blank",
+    type: "popup",
+    focused: true,
+    ...passkeyWindowSize,
+  });
+  passkeyWindowId = id;
+  const target = { tabId: tabs[0].id };
+  const run = async (expression, more) => {
+    const { result, exceptionDetails } = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      ...more,
+    });
+    if (exceptionDetails !== undefined)
+      throw new Error(exceptionDetails.exception?.description ?? "the site's page failed.");
+    return result.value;
+  };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    // Chrome gives passkeys only to a page that really came from the site. This one is small and runs no script.
+    await chrome.debugger.sendCommand(target, "Page.navigate", { url: `${origin}/robots.txt` });
+    const deadlineMs = Date.now() + sitePageWaitMs;
+    while (!(await run(`location.origin === ${JSON.stringify(origin)} && document.readyState === "complete"`))) {
+      if (Date.now() > deadlineMs) throw new Error(`${origin} did not open here.`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    // Chrome turns down a page without the focus, which a new window gets a moment later.
+    const focusDeadlineMs = Date.now() + focusWaitMs;
+    while (!(await run("document.hasFocus()")) && Date.now() < focusDeadlineMs) {
+      await chrome.windows.update(id, { focused: true });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const { answerJson, error } = await run(
+      `(${requestPasskeyInPage.toString()})(${JSON.stringify(options)}, ${isNew})`,
+      {
+        awaitPromise: true,
+        userGesture: true,
+      },
+    );
+    if (error !== undefined) throw Object.assign(new Error(error.message), { name: error.name });
+    return answerJson;
+  } finally {
+    if (passkeyWindowId === id) passkeyWindowId = undefined;
+    await chrome.windows.remove(id).catch(() => {});
+  }
+}
+
+// Runs inside the site's page.
+async function requestPasskeyInPage(options, isNew) {
+  try {
+    document.title = `Passkey for ${location.host}`;
+    document.body.replaceChildren();
+  } catch {
+    // Only looks.
+  }
+  const text = (buffer) =>
+    buffer == null
+      ? undefined
+      : btoa(Array.from(new Uint8Array(buffer), (byte) => String.fromCharCode(byte)).join(""))
+          .replaceAll("+", "-")
+          .replaceAll("/", "_")
+          .replaceAll("=", "");
+  try {
+    const credential = isNew
+      ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) })
+      : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+    try {
+      return { answerJson: JSON.stringify(credential.toJSON()) };
+    } catch {
+      // A password manager answers with an object of its own, which Chrome's toJSON refuses.
+    }
+    const { response } = credential;
+    const answer = {
+      id: credential.id,
+      rawId: text(credential.rawId),
+      type: "public-key",
+      authenticatorAttachment: credential.authenticatorAttachment ?? "platform",
+      clientExtensionResults: credential.getClientExtensionResults?.() ?? {},
+      response: isNew
+        ? {
+            clientDataJSON: text(response.clientDataJSON),
+            attestationObject: text(response.attestationObject),
+            authenticatorData: text(response.getAuthenticatorData()),
+            publicKey: text(response.getPublicKey()),
+            publicKeyAlgorithm: response.getPublicKeyAlgorithm(),
+            transports: response.getTransports(),
+          }
+        : {
+            clientDataJSON: text(response.clientDataJSON),
+            authenticatorData: text(response.authenticatorData),
+            signature: text(response.signature),
+            userHandle: text(response.userHandle),
+          },
+    };
+    return { answerJson: JSON.stringify(answer) };
+  } catch (error) {
+    return { error: { name: error.name, message: error.message } };
+  }
+}
 
 // --- Start
 

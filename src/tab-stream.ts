@@ -1,4 +1,4 @@
-import type { CDPSession, Dialog, ElementHandle, Page, Request } from "patchright";
+import type { CDPSession, Dialog, ElementHandle, Frame, Page, Request } from "patchright";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { settleWithin } from "./deadline.ts";
@@ -6,6 +6,7 @@ import type { BrowserEngine } from "./engine.ts";
 import type { Handoffs } from "./handoffs.ts";
 import { notePointerAt, pointerPosition, type ViewportPoint } from "./pointer.ts";
 import { CommandError, type CommandArgs, type CommandData, type DaemonStreamLine } from "./protocol.ts";
+import { RemotePasskeys, type PasskeyAnswerer } from "./remote-passkeys.ts";
 import { viewerInputSchema, type cursorShapes, type TabUpdate, type ViewerInput } from "./remote-protocol.ts";
 import { dialogOpenError, type SessionRegistry, type Tab } from "./sessions.ts";
 import { VideoEncoderPage } from "./video-encoder.ts";
@@ -56,6 +57,9 @@ interface Viewer {
   publish: (update: TabUpdate) => void;
   cast: TabCast;
   isEnded: boolean;
+  // Undefined where Chrome cannot hand over the requests of this tab.
+  passkeys: RemotePasskeys | undefined;
+  passkeyAnswerer: PasskeyAnswerer;
   // Aborts when a newer viewer opens the same tab.
   replaced: AbortController;
   ended: Promise<void>;
@@ -76,6 +80,7 @@ interface Viewer {
 }
 
 const viewers = new Map<string, Viewer>();
+const passkeysByEngine = new WeakMap<BrowserEngine, RemotePasskeys>();
 const dialogIds = new WeakMap<Dialog, number>();
 let lastDialogId = 0;
 
@@ -122,10 +127,15 @@ export async function streamTab({
   };
   // Two viewers would each give the page their size, and the sharp pictures of one would upset the clicks of the
   // other. The older one is often only the rest of a lost connection.
-  for (const older of [...viewers.values()].filter((viewer) => viewer.tab === tab)) {
-    older.replaced.abort();
-    await settleWithin(older.ended, replacedEndTimeoutMs, () => new Error("still open")).catch(() => {
+  // Another one may also have waited, so this looks again after each.
+  for (;;) {
+    const older = [...viewers.entries()].find(([, viewer]) => viewer.tab === tab);
+    if (older === undefined) break;
+    const [olderId, { replaced: olderReplaced, ended: olderEnded }] = older;
+    olderReplaced.abort();
+    await settleWithin(olderEnded, replacedEndTimeoutMs, () => new Error("still open")).catch(() => {
       log(`${tab.id} an older viewer did not end in time`);
+      viewers.delete(olderId);
     });
   }
   const cast = new TabCast(tab, publish, log);
@@ -137,6 +147,13 @@ export async function streamTab({
     publish,
     cast,
     isEnded: false,
+    // Chrome hides an isolated session's tabs from extensions.
+    passkeys: registry.browserContextOf(session) !== undefined ? undefined : passkeysOf(engine, log),
+    passkeyAnswerer: {
+      page: tab.page,
+      lastPressAtMs: 0,
+      show: (request) => publish({ kind: "passkey", request }),
+    },
     replaced,
     ended,
     lastPressAtMs: 0,
@@ -168,11 +185,21 @@ export async function streamTab({
   const noteNavigation = (request: Request) => {
     if (!isNavigationOf(tab.page, request)) return;
     pendingNavigations.add(request);
+    leavingPasskeyRequests = viewer.passkeys?.requestIdsOf(viewer.passkeyAnswerer) ?? [];
     publishLoading(true);
+  };
+  // Chrome does not say that a request ended with its page. The next page may ask at once, so only the older ones go.
+  let leavingPasskeyRequests: number[] = [];
+  const dropPasskeyRequests = (frame: Frame) => {
+    if (frame !== tab.page.mainFrame()) return;
+    for (const requestId of leavingPasskeyRequests)
+      viewer.passkeys?.answer(viewer.passkeyAnswerer, requestId, undefined).catch(() => {});
+    leavingPasskeyRequests = [];
   };
   const noteAnswered = (request: Request) => void pendingNavigations.delete(request);
   tab.page.on("popup", tellOfPopup);
   tab.page.on("request", noteNavigation);
+  tab.page.on("framenavigated", dropPasskeyRequests);
   tab.page.on("requestfinished", noteAnswered);
   tab.page.on("requestfailed", noteAnswered);
   viewers.set(viewId, viewer);
@@ -208,14 +235,17 @@ export async function streamTab({
     }
   } finally {
     viewer.isEnded = true;
-    viewers.delete(viewId);
     tab.page.off("popup", tellOfPopup);
     tab.page.off("request", noteNavigation);
+    tab.page.off("framenavigated", dropPasskeyRequests);
     tab.page.off("requestfinished", noteAnswered);
     tab.page.off("requestfailed", noteAnswered);
+    await viewer.passkeys?.remove(viewer.passkeyAnswerer).catch(() => {});
     await cast.stop();
     // A key or button held when the viewer vanished would stay down for the agent's next gesture.
     if (!tab.isClosed) await releaseHeld(viewer).catch(() => {});
+    // Only now: a newer viewer waits for this, and what the lines above undo must not undo its size.
+    viewers.delete(viewId);
     noteEnded();
   }
   if (replaced.signal.aborted) throw new CommandError("tab_gone", "This tab is now open in another viewer.");
@@ -229,7 +259,7 @@ export async function applyViewerInput(
 ): Promise<CommandData> {
   const { viewId, inputJson } = inputArgsSchema.parse(args);
   const viewer = viewers.get(viewId);
-  if (viewer === undefined) throw new CommandError("tab_gone", `no view ${viewId} is open`);
+  if (viewer === undefined || viewer.isEnded) throw new CommandError("tab_gone", `no view ${viewId} is open`);
   const viewerInput = viewerInputSchema.parse(JSON.parse(inputJson));
   const answer = { lines: [], fields: {} };
   switch (viewerInput.input) {
@@ -242,6 +272,16 @@ export async function applyViewerInput(
       return answer;
     case "size":
       await viewer.cast.setPageSize({ widthPx: viewerInput.widthPx, heightPx: viewerInput.heightPx });
+      return answer;
+    case "can-use-passkeys":
+      // Otherwise the prompts stay hidden.
+      await viewer.passkeys?.add(viewer.passkeyAnswerer).then(
+        () => viewer.cast.showPasskeyRequests(),
+        () => {},
+      );
+      return answer;
+    case "answer-passkey":
+      await viewer.passkeys?.answer(viewer.passkeyAnswerer, viewerInput.requestId, viewerInput.answerJson);
       return answer;
     case "answer-handoff":
       handoffs.answerFor(viewer.tab.session, viewer.tab.id, viewerInput.answer);
@@ -347,6 +387,7 @@ async function sendToPage(viewer: Viewer, pageInput: PageInput): Promise<void> {
     case "down": {
       const point = pointOnPage(viewer, pageInput);
       viewer.lastPressAtMs = Date.now();
+      viewer.passkeyAnswerer.lastPressAtMs = Date.now();
       await viewer.openDropdown?.dispose().catch(() => {});
       viewer.openDropdown = undefined;
       if (pageInput.button === "left" && (await offerChoices(viewer, point))) return;
@@ -566,6 +607,12 @@ async function titleOf(tab: Tab): Promise<string> {
   ).catch(() => "");
 }
 
+function passkeysOf(engine: BrowserEngine, log: (line: string) => void): RemotePasskeys {
+  const known = passkeysByEngine.get(engine) ?? new RemotePasskeys(engine, log);
+  passkeysByEngine.set(engine, known);
+  return known;
+}
+
 // Chrome asks for a passkey in a window of its own. No picture shows it, and until someone answers it on that machine
 // Chrome drops every click and key. A hidden one leaves the page usable, with a password for example.
 async function hidePasskeyPrompts(cast: TabCast, log: (line: string) => void): Promise<void> {
@@ -761,6 +808,11 @@ class TabCast {
   // A passkey request then waits without a window, until this view ends.
   async hidePasskeyPrompts(): Promise<void> {
     await this.#cdp?.send("WebAuthn.enable", { enableUI: false });
+  }
+
+  // Once patchrome's extension takes the requests, no window opens for them.
+  async showPasskeyRequests(): Promise<void> {
+    await this.#cdp?.send("WebAuthn.disable");
   }
 
   noteSeen(): void {

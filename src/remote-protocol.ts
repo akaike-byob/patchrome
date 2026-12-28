@@ -49,6 +49,14 @@ export const viewerInputSchema = z.discriminatedUnion("input", [
     widthPx: z.number().int().min(200).max(4_000),
     heightPx: z.number().int().min(200).max(4_000),
   }),
+  // This viewer can ask the person for a passkey. Without it a request stays hidden.
+  z.object({ input: z.literal("can-use-passkeys") }),
+  // Without an answer the person turned the request down.
+  z.object({
+    input: z.literal("answer-passkey"),
+    requestId: z.number(),
+    answerJson: z.string().max(1_000_000).optional(),
+  }),
 ]);
 export type ViewerInput = z.infer<typeof viewerInputSchema>;
 
@@ -76,6 +84,13 @@ export const tabUpdateSchema = z.discriminatedUnion("kind", [
     handoffReason: z.string().optional(),
     // Why the person's last navigation failed.
     failure: z.string().optional(),
+  }),
+  // A site asks for a passkey, or without a request, no longer asks.
+  z.object({
+    kind: z.literal("passkey"),
+    request: z
+      .object({ requestId: z.number(), isNew: z.boolean(), origin: z.string(), optionsJson: z.string() })
+      .optional(),
   }),
   z.object({ kind: z.literal("loading"), isLoading: z.boolean() }),
   z.object({ kind: z.literal("cursor"), shape: z.enum(cursorShapes) }),
