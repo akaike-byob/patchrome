@@ -1,4 +1,4 @@
-import type { CDPSession, Dialog, ElementHandle, Page } from "patchright";
+import type { CDPSession, Dialog, ElementHandle, Page, Request } from "patchright";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { settleWithin } from "./deadline.ts";
@@ -28,13 +28,24 @@ const stillScale = 2;
 const stillTimeoutMs = 5_000;
 // Taking the sharp picture also streams a frame that claims the scaled size, at the latest this long after.
 const scaledFrameAfterStillMs = 500;
+// A frame counts the scroll bar in the page's size, and Chrome's own measure of the page does not.
+const scrollBarPx = 40;
+const sizeCheckAfterMs = 300;
+const mostSizeChecks = 4;
 const statePollMs = 250;
 const titleAnswerTimeoutMs = 500;
 const inputAnswerTimeoutMs = 5_000;
 const navigationTimeoutMs = 30_000;
 const cursorCheckMs = 100;
+// How long a newer viewer waits for the one before it to let go of the tab.
+const replacedEndTimeoutMs = 6_000;
 // A tab that opens this soon after the person pressed a mouse button is one they opened.
 const popupAfterPressMs = 3_000;
+
+interface PageSize {
+  widthPx: number;
+  heightPx: number;
+}
 
 type MouseButton = Extract<ViewerInput, { input: "down" }>["button"];
 type CursorShape = (typeof cursorShapes)[number];
@@ -44,6 +55,9 @@ interface Viewer {
   publish: (update: TabUpdate) => void;
   cast: TabCast;
   isEnded: boolean;
+  // Aborts when a newer viewer opens the same tab.
+  replaced: AbortController;
+  ended: Promise<void>;
   lastPressAtMs: number;
   cursorCheckedAtMs: number;
   cursorShape: CursorShape;
@@ -105,12 +119,25 @@ export async function streamTab({
   const publish = (update: TabUpdate) => {
     if (!disconnected.aborted) emit({ line: "", fields: update });
   };
+  // Two viewers would each give the page their size, and the sharp pictures of one would upset the clicks of the
+  // other. The older one is often only the rest of a lost connection.
+  for (const older of [...viewers.values()].filter((viewer) => viewer.tab === tab)) {
+    older.replaced.abort();
+    await settleWithin(older.ended, replacedEndTimeoutMs, () => new Error("still open")).catch(() => {
+      log(`${tab.id} an older viewer did not end in time`);
+    });
+  }
   const cast = new TabCast(tab, publish, log);
+  const replaced = new AbortController();
+  const stopped = AbortSignal.any([disconnected, replaced.signal]);
+  const { promise: ended, resolve: noteEnded } = Promise.withResolvers<void>();
   const viewer: Viewer = {
     tab,
     publish,
     cast,
     isEnded: false,
+    replaced,
+    ended,
     lastPressAtMs: 0,
     cursorCheckedAtMs: 0,
     cursorShape: "default",
@@ -129,12 +156,29 @@ export async function streamTab({
     const opened = registry.openTabsOf(session).find(({ page }) => page === popup);
     if (opened !== undefined) publish({ kind: "opened", tab: opened.id });
   };
+  const pendingNavigations = new Set<Request>();
+  let isLoading = false;
+  const publishLoading = (isLoadingNow: boolean) => {
+    if (isLoading === isLoadingNow) return;
+    isLoading = isLoadingNow;
+    publish({ kind: "loading", isLoading });
+  };
+  // Told at once, because a quick reload starts and ends between two looks at the page. The next look tells the end.
+  const noteNavigation = (request: Request) => {
+    if (!isNavigationOf(tab.page, request)) return;
+    pendingNavigations.add(request);
+    publishLoading(true);
+  };
+  const noteAnswered = (request: Request) => void pendingNavigations.delete(request);
   tab.page.on("popup", tellOfPopup);
+  tab.page.on("request", noteNavigation);
+  tab.page.on("requestfinished", noteAnswered);
+  tab.page.on("requestfailed", noteAnswered);
   viewers.set(viewId, viewer);
   try {
     await cast.start(engine);
     let lastState = "";
-    while (!disconnected.aborted && !tab.isClosed) {
+    while (!stopped.aborted && !tab.isClosed) {
       const state: TabUpdate = {
         kind: "state",
         title: await titleOf(tab),
@@ -151,16 +195,24 @@ export async function streamTab({
         lastState = JSON.stringify(state);
         publish(state);
       }
-      await sleep(statePollMs, undefined, { signal: disconnected }).catch(() => {});
+      const isDocumentLoading = await isDocumentLoadingIn(tab);
+      if (pendingNavigations.size > 0) publishLoading(true);
+      else if (isDocumentLoading !== undefined) publishLoading(isDocumentLoading);
+      await sleep(statePollMs, undefined, { signal: stopped }).catch(() => {});
     }
   } finally {
     viewer.isEnded = true;
     viewers.delete(viewId);
     tab.page.off("popup", tellOfPopup);
+    tab.page.off("request", noteNavigation);
+    tab.page.off("requestfinished", noteAnswered);
+    tab.page.off("requestfailed", noteAnswered);
     await cast.stop();
     // A key or button held when the viewer vanished would stay down for the agent's next gesture.
     if (!tab.isClosed) await releaseHeld(viewer).catch(() => {});
+    noteEnded();
   }
+  if (replaced.signal.aborted) throw new CommandError("tab_gone", "This tab is now open in another viewer.");
   return { lines: ["view ended"], fields: { reason: tab.isClosed ? "tab_closed" : "disconnected" } };
 }
 
@@ -181,6 +233,9 @@ export async function applyViewerInput(
       return answer;
     case "watch":
       await viewer.cast.setWatching(viewerInput.isWatching);
+      return answer;
+    case "size":
+      await viewer.cast.setPageSize({ widthPx: viewerInput.widthPx, heightPx: viewerInput.heightPx });
       return answer;
     case "answer-handoff":
       handoffs.answerFor(viewer.tab.session, viewer.tab.id, viewerInput.answer);
@@ -505,6 +560,26 @@ async function titleOf(tab: Tab): Promise<string> {
   ).catch(() => "");
 }
 
+// Undefined when the page gives no answer, as while a dialog or a slow script holds it.
+async function isDocumentLoadingIn(tab: Tab): Promise<boolean | undefined> {
+  if (tab.openDialog !== undefined) return undefined;
+  return settleWithin(
+    tab.page.evaluate(() => document.readyState !== "complete", undefined, undefined, true),
+    titleAnswerTimeoutMs,
+    () => new Error("no loading state in time"),
+  ).catch(() => undefined);
+}
+
+function isNavigationOf(page: Page, request: Request): boolean {
+  if (!request.isNavigationRequest()) return false;
+  try {
+    return request.frame() === page.mainFrame();
+  } catch {
+    // Patchright does not know the frame of a page that is still opening.
+    return false;
+  }
+}
+
 function handoffReasonOf(tab: Tab, handoffs: Handoffs): string | undefined {
   const handoff = handoffs.describe(tab.session);
   return handoff !== undefined && !handoff.isAnswered && handoff.tabId === tab.id ? handoff.reason : undefined;
@@ -536,6 +611,12 @@ function failureForPerson(err: unknown): string {
   return message.replace(/^page\.\w+: /, "");
 }
 
+function isWithin(size: PageSize, other: PageSize, tolerancePx: number): boolean {
+  return (
+    Math.abs(size.widthPx - other.widthPx) <= tolerancePx && Math.abs(size.heightPx - other.heightPx) <= tolerancePx
+  );
+}
+
 // Pictures of one tab, as fast as the viewer takes them while the page moves, and one sharp one once it rests.
 class TabCast {
   readonly #tab: Tab;
@@ -543,7 +624,10 @@ class TabCast {
   readonly #log: (line: string) => void;
   #cdp: CDPSession | undefined;
   #encoder: VideoEncoderPage | undefined;
-  #size = { widthPx: 1280, heightPx: 800 };
+  #size: PageSize = { widthPx: 1280, heightPx: 800 };
+  // What the viewer has room for.
+  #wantedSize: PageSize | undefined;
+  #sizeCheckTimer: NodeJS.Timeout | undefined;
   #isWatching = true;
   #isStopped = false;
   #lastPicture: string | undefined;
@@ -554,7 +638,8 @@ class TabCast {
   #scaledFramesUntilMs = 0;
   #lastStill: string | undefined;
   #strayFramesDue = 0;
-  #watchChange: Promise<void> = Promise.resolve();
+  #still: Promise<void> = Promise.resolve();
+  #castChange: Promise<void> = Promise.resolve();
 
   constructor(tab: Tab, publish: (update: TabUpdate) => void, log: (line: string) => void) {
     this.#tab = tab;
@@ -562,7 +647,7 @@ class TabCast {
     this.#log = log;
   }
 
-  get pageSize(): { widthPx: number; heightPx: number } {
+  get pageSize(): PageSize {
     return this.#size;
   }
 
@@ -575,11 +660,20 @@ class TabCast {
     });
     cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
       void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-      const { deviceWidth, deviceHeight } = metadata;
-      // With that size a click would land in the wrong place.
-      const isScaledFrame = Math.abs(deviceWidth - this.#size.widthPx * stillScale) <= stillScale;
-      if (isScaledFrame && Date.now() < this.#scaledFramesUntilMs) return;
-      this.#size = { widthPx: deviceWidth, heightPx: deviceHeight };
+      const frameSize = { widthPx: metadata.deviceWidth, heightPx: metadata.deviceHeight };
+      // The sharp picture, and an agent's screenshot of a whole page, stream a frame with a size the page never had.
+      // With that size every click would land in the wrong place, so Chrome is asked first.
+      if (!isWithin(frameSize, this.#size, scrollBarPx)) {
+        const isScaledFrame = isWithin(
+          frameSize,
+          { widthPx: this.#size.widthPx * stillScale, heightPx: this.#size.heightPx * stillScale },
+          stillScale,
+        );
+        if (!isScaledFrame || Date.now() >= this.#scaledFramesUntilMs)
+          this.#checkSizeSoon(frameSize, isScaledFrame, mostSizeChecks);
+        return;
+      }
+      this.#size = frameSize;
       // Taking the sharp picture makes Chrome send the last moving one again.
       if (data === this.#lastPicture) return;
       this.#lastPicture = data;
@@ -591,7 +685,9 @@ class TabCast {
         this.#offer(data);
       }
       clearTimeout(this.#stillTimer);
-      this.#stillTimer = setTimeout(() => void this.#publishStill(), stillAfterMs);
+      this.#stillTimer = setTimeout(() => {
+        this.#still = this.#publishStill();
+      }, stillAfterMs);
     });
     await this.#startScreencast();
   }
@@ -599,6 +695,11 @@ class TabCast {
   async stop(): Promise<void> {
     this.#isStopped = true;
     clearTimeout(this.#stillTimer);
+    clearTimeout(this.#sizeCheckTimer);
+    // Cut short, a sharp picture could leave the page at twice its size.
+    await Promise.all([this.#castChange, this.#still]);
+    // The agent gets the page back in the size it had.
+    if (this.#wantedSize !== undefined) await this.#cdp?.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
     await Promise.all([this.#cdp?.detach().catch(() => {}), this.#encoder?.close().catch(() => {})]);
   }
 
@@ -613,8 +714,61 @@ class TabCast {
 
   // One change at a time: two that overlap could leave the pictures on for a viewer nobody looks at.
   setWatching(isWatching: boolean): Promise<void> {
-    this.#watchChange = this.#watchChange.then(() => this.#changeWatching(isWatching)).catch(() => {});
-    return this.#watchChange;
+    return this.#changeCast(() => this.#changeWatching(isWatching));
+  }
+
+  // Only this tab changes: its window, and so the agent's other tabs, keep their size.
+  setPageSize(wanted: PageSize): Promise<void> {
+    return this.#changeCast(async () => {
+      if (this.#cdp === undefined) return;
+      this.#wantedSize = wanted;
+      await this.#layOutIn(wanted);
+    });
+  }
+
+  async #layOutIn(size: PageSize): Promise<void> {
+    await this.#cdp?.send("Emulation.setDeviceMetricsOverride", {
+      width: size.widthPx,
+      height: size.heightPx,
+      // The screen's own.
+      deviceScaleFactor: 0,
+      mobile: false,
+    });
+    this.#size = size;
+    await this.#changeWatching(this.#isWatching);
+  }
+
+  #changeCast(change: () => Promise<void>): Promise<void> {
+    this.#castChange = this.#castChange
+      .then(() => (this.#isStopped ? undefined : change()))
+      .catch((err: unknown) => this.#log(`${this.#tab.id} view did not change: ${String(err).split("\n")[0]}`));
+    return this.#castChange;
+  }
+
+  #checkSizeSoon(frameSize: PageSize, isScaledFrame: boolean, checksLeft: number): void {
+    clearTimeout(this.#sizeCheckTimer);
+    this.#sizeCheckTimer = setTimeout(() => {
+      void this.#changeCast(() => this.#checkSize(frameSize, isScaledFrame, checksLeft));
+    }, sizeCheckAfterMs);
+  }
+
+  async #checkSize(frameSize: PageSize, isScaledFrame: boolean, checksLeft: number): Promise<void> {
+    if (this.#cdp === undefined) return;
+    const { cssVisualViewport } = await this.#cdp.send("Page.getLayoutMetrics");
+    const zoom = cssVisualViewport.zoom ?? 1;
+    const measured = {
+      widthPx: cssVisualViewport.clientWidth * zoom,
+      heightPx: cssVisualViewport.clientHeight * zoom,
+    };
+    if (this.#wantedSize !== undefined && !isWithin(measured, this.#wantedSize, scrollBarPx)) {
+      // An agent's screenshot may still hold the page at another size, and needs it until it is taken.
+      if (checksLeft > 1) return this.#checkSizeSoon(frameSize, isScaledFrame, checksLeft - 1);
+      return this.#layOutIn(this.#wantedSize);
+    }
+    if (isWithin(measured, frameSize, scrollBarPx)) this.#size = frameSize;
+    // The sharp picture that came with a scaled frame already shows the page as it is.
+    else if (isScaledFrame) return;
+    await this.#changeWatching(this.#isWatching);
   }
 
   async #changeWatching(isWatching: boolean): Promise<void> {
@@ -661,7 +815,8 @@ class TabCast {
   async #startScreencast(): Promise<void> {
     if (this.#isStopped || this.#cdp === undefined) return;
     const { cssVisualViewport, visualViewport } = await this.#cdp.send("Page.getLayoutMetrics");
-    this.#size = { widthPx: cssVisualViewport.clientWidth, heightPx: cssVisualViewport.clientHeight };
+    const measured = { widthPx: cssVisualViewport.clientWidth, heightPx: cssVisualViewport.clientHeight };
+    if (!isWithin(measured, this.#size, scrollBarPx)) this.#size = measured;
     const { clientWidth, clientHeight } = visualViewport;
     const scale = Math.min(1, Math.sqrt(movingPictureAreaPx / (clientWidth * clientHeight)));
     await this.#cdp.send("Page.startScreencast", {
