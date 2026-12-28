@@ -47,6 +47,11 @@ function draw(image, number, width, height) {
   send({ input: "seen" });
 }
 
+// Chrome has fromBase64 since version 140.
+function bytesOf(base64) {
+  return Uint8Array.fromBase64?.(base64) ?? Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+}
+
 function startDecoder(codec) {
   if (decoder?.state === "configured") decoder.close();
   decodingNumbers.length = 0;
@@ -74,7 +79,7 @@ function showVideo({ dataBase64, isKey, codec, width, height }) {
     new EncodedVideoChunk({
       type: isKey ? "key" : "delta",
       timestamp: number * 16_667,
-      data: Uint8Array.fromBase64(dataBase64),
+      data: bytesOf(dataBase64),
     }),
   );
 }
@@ -82,7 +87,7 @@ function showVideo({ dataBase64, isKey, codec, width, height }) {
 async function showPicture({ dataBase64, width, height }) {
   const number = ++pictureNumber;
   notePageSize(width, height);
-  const picture = await createImageBitmap(new Blob([Uint8Array.fromBase64(dataBase64)]));
+  const picture = await createImageBitmap(new Blob([bytesOf(dataBase64)]));
   draw(picture, number, picture.width, picture.height);
 }
 
@@ -107,12 +112,12 @@ globalThis.patchromeShow = (news) => {
       canvas.style.cursor = news.shape;
       return;
     case "copied":
-      return void navigator.clipboard
-        .writeText(news.text)
-        .catch(() => (byId("failure").textContent = "Copying failed. Click in this tab, then copy again."));
+      return void keepCopied(news.text);
     case "choices":
       return showChoices(news);
     case "ended":
+      // A picture that is still decoding must not hide this.
+      lastDrawnNumber = ++pictureNumber;
       byId("ended-reason").textContent = news.reason;
       byId("reconnect").hidden = false;
       byId("ended").classList.remove("connecting");
@@ -120,6 +125,20 @@ globalThis.patchromeShow = (news) => {
       canvas.classList.add("lost");
   }
 };
+
+// Cut text leaves the page only once the clipboard here has it.
+let isCutting = false;
+
+async function keepCopied(text) {
+  const isCut = isCutting;
+  isCutting = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (isCut) send({ input: "key", key: "Delete", held: [], isFromMac: isMac });
+  } catch {
+    byId("failure").textContent = "Copying failed. Click in this tab, then copy again.";
+  }
+}
 
 function showState({ title, url, dialog, handoffReason, failure }) {
   if (title !== "" || dialog === undefined) document.title = title || url;
@@ -273,10 +292,12 @@ const ownShortcuts = new Set("vwtnqfp+-=0123456789");
 function runShortcut(key) {
   switch (key) {
     case "c":
+      isCutting = false;
       send({ input: "copy", isCut: false });
       return true;
     case "x":
-      send({ input: "copy", isCut: true });
+      isCutting = true;
+      send({ input: "copy", isCut: false });
       return true;
     case "l":
       address.focus();

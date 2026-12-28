@@ -212,7 +212,7 @@ such as `hub` or `me@host`. Click the machine to list its open tabs, then a tab 
 scrolling, keys, copy and paste of text, dropdowns, page dialogs, the address bar, and **Done** on an agent's `handoff`.
 Tabs that wait for you come first. Both buttons show the same machines.
 
-- Nothing connects until you click a machine. The ssh connection closes with the last tab of that machine
+- Nothing connects until you add or click a machine. The ssh connection closes with the last tab of that machine
   here, at the latest a minute later.
 - Both machines need this version of patchrome or a newer one, and `ssh NAME` must work without a password question.
   No port opens: everything goes through that ssh connection.

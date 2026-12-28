@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -166,6 +166,9 @@ export class RemoteMachines {
 
   async #save(machines: string[]): Promise<void> {
     await mkdir(dirname(this.#remotesPath), { recursive: true });
-    await writeFile(this.#remotesPath, `${JSON.stringify({ machines }, null, 2)}\n`);
+    // Chrome may end this process with the popup, which must not leave half a file.
+    const draftPath = `${this.#remotesPath}.${process.pid}`;
+    await writeFile(draftPath, `${JSON.stringify({ machines }, null, 2)}\n`);
+    await rename(draftPath, this.#remotesPath);
   }
 }

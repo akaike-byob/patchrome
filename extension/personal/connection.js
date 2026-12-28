@@ -70,7 +70,8 @@ globalThis.patchromeAsk = async (question) => {
 
 const { machine, isPopup, ...remote } = Object.fromEntries(new URLSearchParams(location.search));
 let viewerHost;
-const viewId = crypto.randomUUID();
+// Each connection gets its own, so the end of an earlier one never touches this one.
+let viewId;
 
 async function hearRemote({ connected, disconnected, answer }) {
   const show = globalThis.patchromeShow;
@@ -98,6 +99,7 @@ if (machine !== undefined)
     }
     globalThis.patchromeShow({ kind: "machine", machine });
     viewerHost?.disconnect();
+    viewId = crypto.randomUUID();
     viewerHost = openHost(
       (message) => void hearRemote(message),
       (reason) => {
