@@ -223,6 +223,8 @@ Tabs that wait for you come first. Both buttons show the same machines.
 - A tab has one viewer at a time. The newest takes over, and **Reconnect** in the older one takes the tab back.
 - A moving page arrives as video and a page at rest as one sharp picture. Tabs of a
   [personal profile](#personal-profile) arrive as pictures only, at a lower rate.
+- Passkeys do not work in a viewed tab: patchrome hides the prompt, so sign in with a password or a code. When a passkey
+  prompt was open before you came, press **Reload**.
 - File uploads, sound, Chrome's own permission prompts and the right-click menu do not come across.
 
 ## Commands
