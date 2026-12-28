@@ -1,3 +1,19 @@
+# Ship every change
+
+Merge, release and deploy without asking the maintainer. Do not end the work at an open pull request.
+
+1. Merge the pull request when every required check passes. `gh pr view N --json mergeStateStatus` then says `CLEAN` or
+   `UNSTABLE`. CI runs on Linux only, so check macOS code, such as `src/focus-macos.ts`, on the Mac.
+2. Wait until npm has the release.
+3. Update the maintainer's Mac with the steps below.
+4. Update each other machine that answers over ssh: `hub`, `afk-agents` and `pc`. Run
+   `npm install -g patchrome@VERSION` there. Its skill links into the package, so it needs no copy.
+5. Run `patchrome extension update` on the Mac when `extension/` or `src/remote-host.ts` or `src/remote-ssh.ts` changed.
+6. Report the version on each machine, and each machine that was off.
+
+A running daemon keeps the old code until the next command from the new version replaces it. Ask the agents that have
+tabs in it before you cause that.
+
 # After npm publishes a release
 
 On the maintainer's Mac, update the command and skill before reporting the release.
