@@ -59,6 +59,7 @@ interface Viewer {
   isEnded: boolean;
   // Undefined where Chrome cannot hand over the requests of this tab.
   passkeys: RemotePasskeys | undefined;
+  log: (line: string) => void;
   passkeyAnswerer: PasskeyAnswerer;
   // Aborts when a newer viewer opens the same tab.
   replaced: AbortController;
@@ -149,6 +150,7 @@ export async function streamTab({
     isEnded: false,
     // Chrome hides an isolated session's tabs from extensions.
     passkeys: registry.browserContextOf(session) !== undefined ? undefined : passkeysOf(engine, log),
+    log,
     passkeyAnswerer: {
       page: tab.page,
       lastPressAtMs: 0,
@@ -277,7 +279,7 @@ export async function applyViewerInput(
       // Otherwise the prompts stay hidden.
       await viewer.passkeys?.add(viewer.passkeyAnswerer).then(
         () => viewer.cast.showPasskeyRequests(),
-        () => {},
+        (err: unknown) => viewer.log(`${viewer.tab.id} passkeys stay hidden: ${String(err).split("\n")[0]}`),
       );
       return answer;
     case "answer-passkey":
