@@ -32,6 +32,7 @@ const scaledFrameAfterStillMs = 500;
 const scrollBarPx = 40;
 const sizeCheckAfterMs = 300;
 const mostSizeChecks = 4;
+const moveArrivalMs = 700;
 const statePollMs = 250;
 const titleAnswerTimeoutMs = 500;
 const inputAnswerTimeoutMs = 5_000;
@@ -177,6 +178,11 @@ export async function streamTab({
   viewers.set(viewId, viewer);
   try {
     await cast.start(engine);
+    await hidePasskeyPrompts(cast, log);
+    // Not waited for: the picture comes first.
+    void isInputBlocked(tab).then((isBlocked) => {
+      if (isBlocked) viewer.failure = "Chrome shows a passkey prompt there, which blocks the page. Press Reload.";
+    });
     let lastState = "";
     while (!stopped.aborted && !tab.isClosed) {
       const state: TabUpdate = {
@@ -560,6 +566,55 @@ async function titleOf(tab: Tab): Promise<string> {
   ).catch(() => "");
 }
 
+// Chrome asks for a passkey in a window of its own. No picture shows it, and until someone answers it on that machine
+// Chrome drops every click and key. A hidden one leaves the page usable, with a password for example.
+async function hidePasskeyPrompts(cast: TabCast, log: (line: string) => void): Promise<void> {
+  await cast.hidePasskeyPrompts().catch((err: unknown) => {
+    log(`passkey prompts stay on: ${String(err).split("\n")[0]}`);
+  });
+}
+
+// A prompt that opened before the viewer did still drops all input, without any error.
+async function isInputBlocked(tab: Tab): Promise<boolean> {
+  const { page } = tab;
+  if (tab.openDialog !== undefined) return false;
+  try {
+    const point = await page.evaluate(expectMoveInPage, undefined, undefined, true);
+    if (point === undefined) return false;
+    // Two places, because a move to where the pointer already is tells the page nothing.
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.move(point.x + 1, point.y);
+    notePointerAt(page, { x: point.x + 1, y: point.y });
+    const deadlineMs = Date.now() + moveArrivalMs;
+    while (Date.now() < deadlineMs) {
+      if (await page.evaluate(hasMoveArrivedInPage, undefined, undefined, true)) return false;
+      await sleep(50);
+    }
+    return tab.openDialog === undefined;
+  } catch {
+    // The page went to another address, so it is not blocked.
+    return false;
+  }
+}
+
+// Runs inside the page, out of the site's sight. Moves over a frame go to the frame, so it finds a place without one.
+function expectMoveInPage(): { x: number; y: number } | undefined {
+  const world = globalThis as { patchromeMoveArrived?: boolean };
+  world.patchromeMoveArrived = false;
+  addEventListener("mousemove", () => (world.patchromeMoveArrived = true), { capture: true, once: true });
+  for (const share of [0.5, 0.25, 0.75, 0.05, 0.95]) {
+    const point = { x: Math.floor(innerWidth * share), y: Math.floor(innerHeight * share) };
+    const target = document.elementFromPoint(point.x, point.y);
+    if (target !== null && !target.matches("iframe, frame, object, embed")) return point;
+  }
+  return undefined;
+}
+
+// Runs inside the page. A new document has not been asked, and so counts as open to input.
+function hasMoveArrivedInPage(): boolean {
+  return (globalThis as { patchromeMoveArrived?: boolean }).patchromeMoveArrived !== false;
+}
+
 // Undefined when the page gives no answer, as while a dialog or a slow script holds it.
 async function isDocumentLoadingIn(tab: Tab): Promise<boolean | undefined> {
   if (tab.openDialog !== undefined) return undefined;
@@ -701,6 +756,11 @@ class TabCast {
     // The agent gets the page back in the size it had.
     if (this.#wantedSize !== undefined) await this.#cdp?.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
     await Promise.all([this.#cdp?.detach().catch(() => {}), this.#encoder?.close().catch(() => {})]);
+  }
+
+  // A passkey request then waits without a window, until this view ends.
+  async hidePasskeyPrompts(): Promise<void> {
+    await this.#cdp?.send("WebAuthn.enable", { enableUI: false });
   }
 
   noteSeen(): void {
