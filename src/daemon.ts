@@ -534,6 +534,9 @@ export async function runDaemon(
       });
     });
     socket.on("error", () => {});
+    // readline passes its input's errors on. Without a listener here, a client that vanishes while the daemon
+    // writes to it ends the daemon, and every session with it.
+    lines.on("error", () => {});
   }
 
   async function recordHistory(request: DaemonRequest, data: CommandData) {

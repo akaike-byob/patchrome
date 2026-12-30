@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, utimesSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { profilePaths } from "../../src/paths.ts";
+import type { DaemonRequest } from "../../src/protocol.ts";
 import {
   makeHome,
   runCli,
@@ -28,6 +31,27 @@ async function waitForExit(pid: number): Promise<void> {
     await sleep(100);
   }
   throw new Error(`pid ${pid} still running after 30 s`);
+}
+
+// Asks for far more answers than the socket buffers hold, then leaves at the first one, so the daemon is still
+// writing when its client goes.
+function leaveMidAnswer(home: string): Promise<void> {
+  const request: DaemonRequest = {
+    id: 1,
+    session: "leaver",
+    command: "daemon-status",
+    args: {},
+    timeoutMs: 10_000,
+    buildId: "test",
+  };
+  return new Promise((resolve) => {
+    const socket = connect(profilePaths("stealth", { PATCHROME_HOME: home }).socketPath);
+    // A daemon that dies here breaks this socket too. The caller tells that from the daemon's pid.
+    socket.on("error", () => {});
+    socket.once("data", () => socket.destroy());
+    socket.once("close", () => resolve());
+    socket.write(`${JSON.stringify(request)}\n`.repeat(5_000));
+  });
 }
 
 describe("daemon restart and isolation", () => {
@@ -80,6 +104,16 @@ describe("daemon restart and isolation", () => {
     const tabs = (await runCli(home, "keeper", ["tabs"])).json.data?.tabs as TabRow[];
     expect(tabs.map((tab) => tab.id)).toEqual(["t1", "t2"]);
     expect((await runCli(home, "closer", ["tabs"])).json.data?.tabs).toEqual([]);
+  });
+
+  it("keeps running when a client leaves while the daemon writes its answer", async () => {
+    const pid = (await runCli(home, "keeper", ["daemon", "status"])).json.data?.pid as number;
+    for (let departure = 0; departure < 5; departure += 1) await leaveMidAnswer(home);
+    await sleep(500);
+    const status = await runCli(home, "keeper", ["daemon", "status"]);
+    expect(status.json.data?.pid).toBe(pid);
+    const tabs = (await runCli(home, "keeper", ["tabs"])).json.data?.tabs as TabRow[];
+    expect(tabs.map((tab) => tab.id)).toEqual(["t1", "t2"]);
   });
 
   it("prunes session folders older than 7 days when the daemon starts", async () => {
